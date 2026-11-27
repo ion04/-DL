@@ -1,0 +1,9 @@
+ultralytics
+opencv-python
+onnxruntime-gpu
+onnx
+torch
+torchvision
+numpy
+pillow
+requests

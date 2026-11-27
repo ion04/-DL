@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""
+Lab 1: Benchmark YOLO models across formats
+- PyTorch (.pt)
+- ONNX FP32
+- ONNX FP16 (if valid)
+- ONNX INT8
+Measures: FPS, latency, model size
+"""
+import os
+import time
+import json
+import cv2
+import numpy as np
+import torch
+import onnxruntime as ort
+from pathlib import Path
+from ultralytics import YOLO
+
+LAB_DIR = Path(__file__).parent
+EXPORT_DIR = LAB_DIR / "exports"
+ASSETS_DIR = LAB_DIR / "assets"
+RESULTS_DIR = LAB_DIR / "results"
+RESULTS_DIR.mkdir(exist_ok=True)
+
+WARMUP_RUNS = 10
+BENCHMARK_RUNS = 100
+IMG_SIZE = 640
+
+def load_image():
+    img_path = ASSETS_DIR / "bus.jpg"
+    img = cv2.imread(str(img_path))
+    img = cv2.resize(img, (IMG_SIZE, IMG_SIZE))
+    img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    return img
+
+def benchmark_pytorch(model_path, img, runs=BENCHMARK_RUNS):
+    print(f"\n[BENCH] Benchmarking PyTorch: {model_path}")
+    model = YOLO(model_path)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model.to(device)
+    model.eval()
+
+    # Warmup
+    for _ in range(10):
+        _ = model(img, verbose=False)
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+
+    # Benchmark
+    times = []
+    for _ in range(BENCHMARK_RUNS):
+        start = time.perf_counter()
+        _ = model(img, verbose=False)
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        times.append(time.perf_counter() - start)
+
+    avg_ms = np.mean(times[10:]) * 1000
+    fps = 1000 / avg_ms
+    print(f"  Avg latency: {avg_ms:.2f} ms | FPS: {fps:.1f}")
+    return {"latency_ms": avg_ms, "fps": fps}
+
+def nms_numpy(boxes, scores, iou_threshold=0.45):
+    if len(boxes) == 0:
+        return np.array([]), np.array([]), np.array([])
+    boxes = np.array(boxes)
+    scores = np.array(scores)
+    x1 = boxes[:, 0]
+    y1 = boxes[:, 1]
+    x2 = boxes[:, 2]
+    y2 = boxes[:, 3]
+    areas = (x2 - x1) * (y2 - y1)
+    order = scores.argsort()[::-1]
+    keep = []
+    while order.size > 0:
+        i = order[0]
+        if i not in keep:
+            keep.append(i)
+        if order.size == 1:
+            break
+        xx1 = np.maximum(boxes[i, 0], boxes[order[1:], 0])
+        yy1 = np.maximum(boxes[i, 1], boxes[order[1:], 1])
+        xx2 = np.minimum(boxes[i, 2], boxes[order[1:], 2])
+        yy2 = np.minimum(boxes[i, 3], boxes[order[1:], 3])
+        w = np.maximum(0.0, xx2 - boxes[order[1:], 0])
+        h = np.maximum(0.0, yy2 - boxes[order[1:], 1])
+        inter = w * h
+        iou = inter / (areas[i] + areas[order[1:]] - inter + 1e-9)
+        inds = np.where(iou <= 0.45)[0]
+        order = order[inds + 1]
+    return boxes[keep], scores[keep], np.array([0]*len(keep))
+
+def decode_onnx_output(output, img_size=640, conf_thresh=0.25):
+    preds = output[0]
+    if len(preds.shape) == 3:
+        preds = preds[0]
+    
+    boxes = []
+    scores = []
+    class_ids = []
+    
+    for pred in preds:
+        if pred[4] < 0.25:
+            continue
+        cls_scores = pred[5:]
+        cls_id = np.argmax(cls_scores)
+        conf = cls_scores[cls_id] * pred[4]
+        if conf < 0.25:
+            continue
+        cx, cy, w, h = pred[:4]
+        x1 = (cx - w/2) * 640
+        y1 = (cy - h/2) * 640
+        x2 = (cx + w/2) * 640
+        y2 = (cy + h/2) * 640
+        boxes.append([x1, y1, x2, y2])
+        scores.append(conf * pred[4])
+        class_ids.append(cls_id)
+    
+    return np.array(boxes), np.array(scores), np.array(class_ids)
+
+def benchmark_onnx(onnx_path, img, runs=100):
+    print(f"\n[BENCH] Benchmarking ONNX: {onnx_path}")
+    providers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
+    try:
+        session = ort.InferenceSession(onnx_path, providers=providers)
+    except:
+        session = ort.InferenceSession(onnx_path, providers=['CPUExecutionProvider'])
+    
+    input_name = session.get_inputs()[0].name
+    input_img = img.astype(np.float32) / 255.0
+    input_img = np.transpose(input_img, (2, 0, 1))[None]
+    
+    # Warmup
+    for _ in range(10):
+        _ = session.run(None, {input_name: input_img})
+    
+    times = []
+    for _ in range(runs):
+        start = time.perf_counter()
+        outputs = session.run(None, {input_name: input_img})
+        boxes, scores, class_ids = decode_onnx_output(outputs)
+        times.append(time.perf_counter() - start)
+    
+    avg_ms = np.mean(times[10:]) * 1000
+    fps = 1000 / avg_ms
+    print(f"  Avg latency: {avg_ms:.2f} ms | FPS: {fps:.1f}")
+    return {"latency_ms": avg_ms, "fps": fps}
+
+def get_model_size(model_path):
+    return Path(model_path).stat().st_size / (1024 * 1024)
+
+def main():
+    print("=" * 60)
+    print("Lab 1: Model Benchmark")
+    print("=" * 60)
+
+    img = load_image()
+    print(f"Input image: {img.shape} (RGB, 0-255)")
+
+    results = {}
+
+    pt_path = "yolo11n.pt"
+    if Path(pt_path).exists():
+        results["PyTorch FP32"] = benchmark_pytorch(pt_path, img)
+        results["PyTorch FP32"]["size_mb"] = get_model_size(pt_path)
+
+    fp32_path = EXPORT_DIR / "yolo11n_fp32.onnx"
+    if fp32_path.exists():
+        results["ONNX FP32"] = benchmark_onnx(str(fp32_path), img)
+        results["ONNX FP32"]["size_mb"] = get_model_size(fp32_path)
+
+    fp16_path = EXPORT_DIR / "yolo11n_fp16.onnx"
+    if fp16_path.exists():
+        try:
+            results["ONNX FP16"] = benchmark_onnx(str(fp16_path), img)
+            results["ONNX FP16"]["size_mb"] = get_model_size(fp16_path)
+        except Exception as e:
+            print(f"  [WARN] FP16 benchmark failed: {e}")
+
+    int8_path = EXPORT_DIR / "yolo11n_int8.onnx"
+    if int8_path.exists():
+        results["ONNX INT8"] = benchmark_onnx(str(int8_path), img)
+        results["ONNX INT8"]["size_mb"] = get_model_size(int8_path)
+
+    print("\n" + "=" * 60)
+    print("BENCHMARK RESULTS SUMMARY")
+    print("=" * 60)
+    print(f"{'Model':<15} {'Size (MB)':>10} {'Latency (ms)':>14} {'FPS':>8}")
+    print("-" * 60)
+    for name, r in results.items():
+        print(f"{name:<15} {r['size_mb']:>10.1f} {r['latency_ms']:>14.2f} {r['fps']:>8.1f}")
+
+    out_path = RESULTS_DIR / "benchmark_results.json"
+    with open(out_path, "w") as f:
+        json.dump(results, f, indent=2)
+    print(f"\n[OK] Results saved: {out_path}")
+
+    print("\n" + "=" * 60)
+    print("ANALYSIS")
+    print("=" * 60)
+    if "PyTorch FP32" in results and "ONNX FP32" in results:
+        pt_fps = results["PyTorch FP32"]["fps"]
+        onnx_fps = results["ONNX FP32"]["fps"]
+        print(f"ONNX FP32 vs PyTorch: {onnx_fps/pt_fps:.2f}x speedup")
+    if "PyTorch FP32" in results and "ONNX INT8" in results:
+        pt_fps = results["PyTorch FP32"]["fps"]
+        int8_fps = results["ONNX INT8"]["fps"]
+        print(f"ONNX INT8 vs PyTorch: {int8_fps/pt_fps:.2f}x speedup")
+        size_reduction = results["PyTorch FP32"]["size_mb"] / results["ONNX INT8"]["size_mb"]
+        print(f"Model size reduction: {size_reduction:.1f}x smaller")
+
+if __name__ == "__main__":
+    main()

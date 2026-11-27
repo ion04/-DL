@@ -1,0 +1,70 @@
+# Virtual environment
+.venv/
+.venv_cuda/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Model weights (large files)
+*.pt
+*.pth
+*.onnx
+*.engine
+*.bin
+
+# Data
+data/
+lab3/CIFAR-10-C/
+lab3/torch_data/
+*.npz
+*.npy
+*.tar.gz
+
+# Outputs
+output/
+*.mp4
+*.log
+tensorboard/
+runs/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Temporary
+*.tmp
+*.temp
+.agents/
+.opencode/
+skills-lock.json
+lab4/results_fast.json
+
+# Submitted lab assets/data (explicit allow)
+!lab1/assets/bus.jpg
+!lab1/assets/sample.mp4
+!lab2/winequality-white.csv
+!lab4_submission/
+!lab4_submission.zip
+!lab2/requirements.txt
+!lab3/requirements.txt
+!lab4/requirements.txt
+!lab4/results_summary.md
+!lab4/README.md
+!lab4/task.txt
+!lab4/results*.json
+!lab4/*.png
+!lab2/*.csv
+!lab1/*.csv
