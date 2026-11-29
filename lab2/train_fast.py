@@ -95,16 +95,23 @@ class SAM(optim.Optimizer):
 
 
 class ASAM(optim.Optimizer):
-    """True ASAM: uses global gradient norm (like SAM) but scales perturbation per-parameter by |w|/(|w|+η)"""
+    """ASAM (Kwon et al., 2021): adaptive sharpness with per-parameter scaling by (|w| + η)"""
     def __init__(self, params, base_optimizer, rho=0.5, eta=0.01, **kwargs):
         defaults = dict(rho=rho, eta=eta, **kwargs)
         super().__init__(params, defaults)
         self.base_optimizer = base_optimizer(self.param_groups, **kwargs)
 
     def _grad_norm(self):
-        return torch.norm(torch.stack([
-            p.grad.norm(2) for g in self.param_groups for p in g["params"] if p.grad is not None
-        ]))
+        # ASAM adaptive norm: || g ⊙ (|w| + η) ||
+        norms = []
+        for group in self.param_groups:
+            eta = group["eta"]
+            for p in group["params"]:
+                if p.grad is None:
+                    continue
+                weight = p.abs() + eta
+                norms.append((weight * p.grad).norm(2))
+        return torch.stack(norms).norm(2)
 
     @torch.no_grad()
     def first_step(self, zero_grad=False):
@@ -114,8 +121,8 @@ class ASAM(optim.Optimizer):
             for p in group["params"]:
                 if p.grad is None:
                     continue
-                weight_scale = p.abs() / (p.abs() + eta)
-                scale = rho * weight_scale / grad_norm
+                weight = (p.abs() + eta) ** 2
+                scale = rho * weight / grad_norm
                 e_w = p.grad * scale
                 p.add_(e_w)
                 self.state[p]["e_w"] = e_w

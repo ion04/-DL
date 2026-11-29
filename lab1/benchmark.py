@@ -27,12 +27,32 @@ WARMUP_RUNS = 10
 BENCHMARK_RUNS = 100
 IMG_SIZE = 640
 
+def letterbox(img, new_shape=(640, 640), color=(114, 114, 114)):
+    """Letterbox resize with padding, preserves aspect ratio."""
+    h, w = img.shape[:2]
+    r = min(new_shape[0] / h, new_shape[1] / w)
+    nh, nw = round(h * r), round(w * r)
+    if (h, w) != (nh, nw):
+        img = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
+    top, left = (new_shape[0] - nh) // 2, (new_shape[1] - nw) // 2
+    img = cv2.copyMakeBorder(img, top, new_shape[0] - nh - top, left, new_shape[1] - nw - left,
+                             cv2.BORDER_CONSTANT, value=color)
+    return img, r, (left, top)
+
+
 def load_image():
+    """Load original image as BGR (no preprocessing)."""
     img_path = ASSETS_DIR / "bus.jpg"
     img = cv2.imread(str(img_path))
-    img = cv2.resize(img, (IMG_SIZE, IMG_SIZE))
-    img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-    return img
+    return img  # BGR, original size
+
+
+def preprocess_onnx_image(img, imgsz=IMG_SIZE):
+    """Letterbox preprocess for ONNX: BGR -> RGB, normalize, CHW, batch."""
+    img_rgb, _, _ = letterbox(img, (imgsz, imgsz))
+    img_rgb = img_rgb[:, :, ::-1]  # BGR -> RGB
+    img_rgb = img_rgb.astype(np.float32) / 255.0
+    return np.transpose(img_rgb, (2, 0, 1))[None]
 
 def benchmark_pytorch(model_path, img, runs=BENCHMARK_RUNS):
     print(f"\n[BENCH] Benchmarking PyTorch: {model_path}")
@@ -41,9 +61,9 @@ def benchmark_pytorch(model_path, img, runs=BENCHMARK_RUNS):
     model.to(device)
     model.eval()
 
-    # Warmup
+    # Warmup - let YOLO do its own preprocessing with imgsz
     for _ in range(10):
-        _ = model(img, verbose=False)
+        _ = model(img, imgsz=IMG_SIZE, verbose=False)
         if torch.cuda.is_available():
             torch.cuda.synchronize()
 
@@ -51,7 +71,7 @@ def benchmark_pytorch(model_path, img, runs=BENCHMARK_RUNS):
     times = []
     for _ in range(BENCHMARK_RUNS):
         start = time.perf_counter()
-        _ = model(img, verbose=False)
+        _ = model(img, imgsz=IMG_SIZE, verbose=False)
         if torch.cuda.is_available():
             torch.cuda.synchronize()
         times.append(time.perf_counter() - start)
@@ -61,11 +81,12 @@ def benchmark_pytorch(model_path, img, runs=BENCHMARK_RUNS):
     print(f"  Avg latency: {avg_ms:.2f} ms | FPS: {fps:.1f}")
     return {"latency_ms": avg_ms, "fps": fps}
 
-def nms_numpy(boxes, scores, iou_threshold=0.45):
+def nms_numpy(boxes, scores, class_ids, iou_threshold=0.45):
     if len(boxes) == 0:
         return np.array([]), np.array([]), np.array([])
     boxes = np.array(boxes)
     scores = np.array(scores)
+    class_ids = np.array(class_ids)
     x1 = boxes[:, 0]
     y1 = boxes[:, 1]
     x2 = boxes[:, 2]
@@ -75,8 +96,7 @@ def nms_numpy(boxes, scores, iou_threshold=0.45):
     keep = []
     while order.size > 0:
         i = order[0]
-        if i not in keep:
-            keep.append(i)
+        keep.append(i)
         if order.size == 1:
             break
         xx1 = np.maximum(boxes[i, 0], boxes[order[1:], 0])
@@ -89,51 +109,43 @@ def nms_numpy(boxes, scores, iou_threshold=0.45):
         iou = inter / (areas[i] + areas[order[1:]] - inter + 1e-9)
         inds = np.where(iou <= iou_threshold)[0]
         order = order[inds + 1]
-    return boxes[keep], scores[keep], np.array([0]*len(keep))
+    return boxes[keep], scores[keep], class_ids[keep]
 
 def decode_onnx_output(output, img_size=640, conf_thresh=0.25, iou_thresh=0.45):
-    """Decode YOLO ONNX output: (batch, 84, 8400) -> boxes, scores, class_ids"""
+    """Decode YOLOv8/v11 ONNX output: (batch, 84, 8400) -> boxes, scores, class_ids"""
     preds = output[0]
     if len(preds.shape) == 3:
-        # (1, 84, 8400) -> (84, 8400)
         preds = preds[0]
     
-    # Transpose to (8400, 84) for per-prediction iteration
+    # (84, 8400) -> (8400, 84)
     preds = preds.T
     
-    boxes = []
-    scores = []
-    class_ids = []
+    # Vectorized decode
+    cls_scores = preds[:, 4:]              # (8400, 80)
+    cls_ids = cls_scores.argmax(axis=1)    # (8400,)
+    confs = cls_scores[np.arange(len(cls_scores)), cls_ids]  # (8400,)
     
-    for pred in preds:
-        if pred[4] < conf_thresh:
-            continue
-        cls_scores = pred[5:]
-        cls_id = np.argmax(cls_scores)
-        conf = cls_scores[cls_id] * pred[4]
-        if conf < conf_thresh:
-            continue
-        
-        cx, cy, w, h = pred[:4]
-        x1 = (cx - w/2) * img_size
-        y1 = (cy - h/2) * img_size
-        x2 = (cx + w/2) * img_size
-        y2 = (cy + h/2) * img_size
-        boxes.append([x1, y1, x2, y2])
-        scores.append(conf)
-        class_ids.append(cls_id)
-    
-    if len(boxes) == 0:
+    mask = confs >= conf_thresh
+    if not mask.any():
         return np.array([]), np.array([]), np.array([])
     
-    boxes = np.array(boxes)
-    scores = np.array(scores)
-    class_ids = np.array(class_ids)
+    preds = preds[mask]
+    cls_ids = cls_ids[mask]
+    confs = confs[mask]
+    
+    # Box decode: cx,cy,w,h (normalized) -> x1,y1,x2,y2 (pixels)
+    cx, cy, w, h = preds[:, 0], preds[:, 1], preds[:, 2], preds[:, 3]
+    boxes = np.stack([
+        (cx - w/2) * img_size,
+        (cy - h/2) * img_size,
+        (cx + w/2) * img_size,
+        (cy + h/2) * img_size
+    ], axis=1)
     
     # NMS
     keep = []
     areas = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
-    order = scores.argsort()[::-1]
+    order = confs.argsort()[::-1]
     
     while order.size > 0:
         i = order[0]
@@ -153,11 +165,7 @@ def decode_onnx_output(output, img_size=640, conf_thresh=0.25, iou_thresh=0.45):
         inds = np.where(iou <= iou_thresh)[0]
         order = order[inds + 1]
     
-    boxes = boxes[keep]
-    scores = scores[keep]
-    class_ids = class_ids[keep]
-    
-    return boxes, scores, class_ids
+    return boxes[keep], confs[keep], cls_ids[keep]
 
 def benchmark_onnx(onnx_path, img, runs=100):
     print(f"\n[BENCH] Benchmarking ONNX: {onnx_path}")
@@ -170,14 +178,13 @@ def benchmark_onnx(onnx_path, img, runs=100):
     input_name = session.get_inputs()[0].name
     input_type = session.get_inputs()[0].type
     
+    # Letterbox preprocessing for ONNX
+    input_img = preprocess_onnx_image(img, IMG_SIZE)
+    
     # Use correct dtype for FP16 models
     if 'float16' in input_type.lower() or 'tensor(float16)' in input_type.lower():
-        input_img = img.astype(np.float16) / 255.0
+        input_img = input_img.astype(np.float16)
         print(f"  Using FP16 input for FP16 model")
-    else:
-        input_img = img.astype(np.float32) / 255.0
-    
-    input_img = np.transpose(input_img, (2, 0, 1))[None]
     
     # Warmup
     for _ in range(10):
@@ -204,7 +211,7 @@ def main():
     print("=" * 60)
 
     img = load_image()
-    print(f"Input image: {img.shape} (RGB, 0-255)")
+    print(f"Input image: {img.shape} (BGR, 0-255)")
 
     results = {}
 

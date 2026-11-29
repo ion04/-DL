@@ -1,0 +1,37 @@
+{
+  "Standard + Adam": {
+    "clean_test_acc": 0.6614999771118164,
+    "mean_corrupted_acc": 0.6309333364168803,
+    "best_val_acc": 0.6660000085830688,
+    "train_time_sec": 126.87217307090759,
+    "epochs_run": 15
+  },
+  "Standard + AdamClip": {
+    "clean_test_acc": 0.585099995136261,
+    "mean_corrupted_acc": 0.5439333319664001,
+    "best_val_acc": 0.5914000272750854,
+    "train_time_sec": 142.93946814537048,
+    "epochs_run": 15
+  },
+  "NoisyNet + Adam": {
+    "clean_test_acc": 0.6743000149726868,
+    "mean_corrupted_acc": 0.6352333386739095,
+    "best_val_acc": 0.6823999881744385,
+    "train_time_sec": 130.19751143455505,
+    "epochs_run": 15
+  },
+  "NoisyNet + Adam (clipnorm)": {
+    "clean_test_acc": 0.6621999740600586,
+    "mean_corrupted_acc": 0.6259999990463256,
+    "best_val_acc": 0.666100025177002,
+    "train_time_sec": 135.9670271873474,
+    "epochs_run": 15
+  },
+  "NoisyNet + AdamClip": {
+    "clean_test_acc": 0.5511999726295471,
+    "mean_corrupted_acc": 0.5066666662693023,
+    "best_val_acc": 0.5468999743461609,
+    "train_time_sec": 110.3167839050293,
+    "epochs_run": 11
+  }
+}

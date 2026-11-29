@@ -10,6 +10,7 @@ import numpy as np
 import tensorflow as tf
 from tensorflow import keras
 from tensorflow.keras import layers, optimizers, callbacks
+from keras import ops
 
 # Reproducibility
 SEED = 42
@@ -179,8 +180,8 @@ def load_cifarc_corruption(corruption_name, severity=5):
     
     # CIFAR-10-C: 50000 images = 10k per corruption × 5 severities = 2000 per severity
     # Layout: 10k per corruption, 2000 per severity, 5 severities
-    start = (severity - 1) * 10000  # severity 1: 0-9999, 2: 10000-19999, etc.
-    end = start + 10000
+    start = (severity - 1) * 2000  # severity 1: 0-1999, 2: 2000-3999, ..., 5: 8000-9999
+    end = start + 2000
     return x[start:end], y[start:end]
 
 
@@ -192,27 +193,77 @@ def make_dataset(x, y, batch_size, shuffle=True):
     return ds
 
 
-# ==================== Training with Gradient Clipping ====================
-class AdamWithClip(optimizers.Adam):
-    def __init__(self, clip_norm=1.0, **kwargs):
-        super().__init__(**kwargs)
-        self.clip_norm = clip_norm
+class AdamClip(keras.optimizers.Optimizer):
+    """Adam with adaptive per-coordinate gradient clipping (AdamClip / AdamWClip).
+    Clipping threshold per coordinate = clip_k * sqrt(v_hat_{t-1}) + clip_min
+    where v_hat_{t-1} = v_{t-1} / (1 - beta2^{t-1}) is the bias-corrected 2nd moment
+    from the PREVIOUS step (before current gradient update)."""
+    def __init__(self, learning_rate=1e-3, beta_1=0.9, beta_2=0.999, epsilon=1e-8,
+                 clip_k=3.0, clip_min=1e-10, warmup_steps=10, name="AdamClip", **kwargs):
+        super().__init__(learning_rate=learning_rate, name=name, **kwargs)
+        self.beta_1 = beta_1
+        self.beta_2 = beta_2
+        self.epsilon = epsilon
+        self.clip_k = clip_k
+        self.clip_min = clip_min
+        self.warmup_steps = warmup_steps
 
-    def apply_gradients(self, grads_and_vars, **kwargs):
-        if self.clip_norm > 0:
-            grads, vars_ = zip(*grads_and_vars)
-            grads, _ = tf.clip_by_global_norm(grads, self.clip_norm)
-            grads_and_vars = zip(grads, vars_)
-        return super().apply_gradients(grads_and_vars, **kwargs)
+    def build(self, var_list):
+        if self.built:
+            return
+        super().build(var_list)
+        self._m = [self.add_variable_from_reference(v, "m") for v in var_list]
+        self._v = [self.add_variable_from_reference(v, "v") for v in var_list]
+        # Counters for logging: how many gradient coordinates were clipped
+        self.n_clipped = self.add_variable(shape=(), initializer="zeros", name="n_clipped")
+        self.n_total = self.add_variable(shape=(), initializer="zeros", name="n_total")
+
+    def update_step(self, gradient, variable, learning_rate):
+        lr = ops.cast(learning_rate, variable.dtype)
+        g = ops.cast(gradient, variable.dtype)
+        t = ops.cast(self.iterations + 1, variable.dtype)
+        i = self._get_variable_index(variable)
+        m, v = self._m[i], self._v[i]
+        b1 = ops.cast(self.beta_1, variable.dtype)
+        b2 = ops.cast(self.beta_2, variable.dtype)
+
+        # Threshold uses v_hat_{t-1} = v / (1 - beta2^{t-1})
+        bc_prev = 1.0 / (1.0 - ops.power(b2, ops.maximum(t - 1.0, 1.0)))
+        thr = ops.maximum(self.clip_k * ops.sqrt(v * bc_prev), self.clip_min)
+
+        # Apply clipping only after warmup
+        active = ops.cast(t > self.warmup_steps, variable.dtype)
+        g_clip = ops.clip(g, -thr, thr)
+
+        # Update counters
+        self.n_clipped.assign_add(active * ops.sum(ops.cast(ops.abs(g) > thr, "float32")))
+        self.n_total.assign_add(active * ops.cast(ops.size(g), "float32"))
+
+        # Use clipped gradient after warmup
+        g = active * g_clip + (1.0 - active) * g
+
+        # Standard Adam updates
+        self.assign(m, b1 * m + (1.0 - b1) * g)
+        self.assign(v, b2 * v + (1.0 - b2) * ops.square(g))
+        m_hat = m / (1.0 - ops.power(b1, t))
+        v_hat = v / (1.0 - ops.power(b2, t))
+        self.assign_sub(variable, lr * m_hat / (ops.sqrt(v_hat) + self.epsilon))
+
+    def get_config(self):
+        return {**super().get_config(),
+                "beta_1": self.beta_1, "beta_2": self.beta_2, "epsilon": self.epsilon,
+                "clip_k": self.clip_k, "clip_min": self.clip_min, "warmup_steps": self.warmup_steps}
 
 
 def train_model(model, train_ds, val_ds, optimizer_name, epochs=EPOCHS):
     if optimizer_name == 'adam':
         optimizer = optimizers.Adam(learning_rate=LR)
-    elif optimizer_name == 'adam_clip':
-        optimizer = AdamWithClip(clip_norm=CLIP_NORM, learning_rate=LR)
-    elif optimizer_name == 'grad_clip':
+    elif optimizer_name == 'adam_clipnorm':
+        # Standard global gradient norm clipping
         optimizer = optimizers.Adam(learning_rate=LR, global_clipnorm=CLIP_NORM)
+    elif optimizer_name == 'adamclip':
+        # True adaptive per-coordinate clipping (AdamClip / AdamWClip)
+        optimizer = AdamClip(learning_rate=LR, clip_k=3.0, clip_min=1e-10, warmup_steps=10)
     else:
         raise ValueError(f"Unknown optimizer: {optimizer_name}")
     
@@ -279,10 +330,10 @@ def main():
     # Experiments - now includes NoisyNet + GradClip
     experiments = [
         ("Standard + Adam", build_standard_net, 'adam'),
-        ("Standard + AdamClip", build_standard_net, 'adam_clip'),
+        ("Standard + AdamClip", build_standard_net, 'adamclip'),
         ("NoisyNet + Adam", build_noisynet, 'adam'),
-        ("NoisyNet + AdamClip", build_noisynet, 'adam_clip'),
-        ("NoisyNet + GradClip", build_noisynet, 'grad_clip'),
+        ("NoisyNet + Adam (clipnorm)", build_noisynet, 'adam_clipnorm'),
+        ("NoisyNet + AdamClip", build_noisynet, 'adamclip'),
     ]
     
     results = {}
@@ -330,12 +381,14 @@ def main():
     print(f"\nNoisyNet vs Standard (Adam): {noisy_adam - std_adam:+.4f} clean, "
           f"{results['NoisyNet + Adam']['mean_corrupted_acc'] - results['Standard + Adam']['mean_corrupted_acc']:+.4f} corrupted")
     
-    for base_name in ["Standard + Adam", "NoisyNet + Adam"]:
-        base = results[base_name]
-        for cmp_name in [n for n in results if n.startswith(base_name.split(" + ")[0]) and n != base_name]:
-            diff_clean = results[cmp_name]['clean_test_acc'] - base['clean_test_acc']
-            diff_corr = results[cmp_name]['mean_corrupted_acc'] - base['mean_corrupted_acc']
-            print(f"{cmp_name} vs {base_name.split(' + ')[1]}: {diff_clean:+.4f} clean, {diff_corr:+.4f} corrupted")
+    # Compare AdamClip vs Adam (global clipnorm) for NoisyNet
+    print(f"\nNoisyNet + AdamClip vs Adam (clipnorm): "
+          f"{results['NoisyNet + AdamClip']['clean_test_acc'] - results['NoisyNet + Adam (clipnorm)']['clean_test_acc']:+.4f} clean, "
+          f"{results['NoisyNet + AdamClip']['mean_corrupted_acc'] - results['NoisyNet + Adam (clipnorm)']['mean_corrupted_acc']:+.4f} corrupted")
+    
+    print(f"\nStandard + AdamClip vs Adam: "
+          f"{results['Standard + AdamClip']['clean_test_acc'] - results['Standard + Adam']['clean_test_acc']:+.4f} clean, "
+          f"{results['Standard + AdamClip']['mean_corrupted_acc'] - results['Standard + Adam']['mean_corrupted_acc']:+.4f} corrupted")
     
     # Save results
     with open(os.path.join(LAB_DIR, 'results_tf_cifarc.json'), 'w') as f:
@@ -344,7 +397,7 @@ def main():
     
     with open(os.path.join(LAB_DIR, 'results_summary_tf_cifarc.md'), 'w') as f:
         f.write("# Lab 3: NoisyNet on CIFAR-10-C (TensorFlow)\n\n")
-        f.write(f"**Data**: CIFAR-10 train (40k) / val (10k) / test (10k clean + 15 corruptions × 10k severity 5)\n\n")
+        f.write(f"**Data**: CIFAR-10 train (40k) / val (10k) / test (10k clean + 15 corruptions x 10k severity 5)\n\n")
         f.write("| Model | Clean Acc | Corrupted Acc | Best Val | Time |\n")
         f.write("|-------|-----------|---------------|----------|------|\n")
         for name, r in results.items():

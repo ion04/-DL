@@ -33,13 +33,14 @@ COCO_CLASSES = ['person', 'bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'tr
                 'refrigerator', 'book', 'clock', 'vase', 'scissors', 'teddy bear', 'hair drier', 'toothbrush']
 
 
-def nms_numpy(boxes, scores, iou_threshold=0.45, conf_threshold=0.25):
-    """NMS in numpy for ONNX outputs"""
+def nms_numpy(boxes, scores, class_ids, iou_threshold=0.45, conf_threshold=0.25):
+    """NMS in numpy for ONNX outputs - preserves class_ids"""
     if len(boxes) == 0:
         return np.array([]), np.array([]), np.array([])
     
     boxes = np.array(boxes)
     scores = np.array(scores)
+    class_ids = np.array(class_ids)
     
     if len(boxes) == 0:
         return np.array([]), np.array([]), np.array([])
@@ -70,7 +71,7 @@ def nms_numpy(boxes, scores, iou_threshold=0.45, conf_threshold=0.25):
         inds = np.where(iou <= iou_threshold)[0]
         order = order[inds + 1]
     
-    return boxes[keep], scores[keep], np.array([0] * len(keep))  # class_id placeholder
+    return boxes[keep], scores[keep], class_ids[keep]
 
 
 def letterbox_resize(frame, imgsz=640):
@@ -104,81 +105,97 @@ def preprocess_onnx_frame(frame, imgsz=640):
     return img, (top, left, scale)
 
 
-def postprocess_onnx(outputs, orig_w, orig_h, imgsz=640, conf_thresh=0.25, iou_thresh=0.45):
-    """Decode YOLO ONNX output to boxes in original image coordinates.
-    YOLOv8/11 ONNX output: (batch, 84, 8400) where 84 = 4 (box) + 80 (classes)"""
-    preds = outputs[0]
-    if len(preds.shape) == 3:
-        # Shape: (1, 84, 8400) -> (84, 8400)
-        preds = preds[0]
+def postprocess_onnx_batch(outputs, imgsz=640, conf_thresh=0.25, iou_thresh=0.45):
+    """Decode YOLOv8/v11 ONNX batch output to list of (boxes, scores, class_ids) per image.
+    YOLOv8/11 ONNX output: (batch, 84, 8400) where 84 = 4 (box) + 80 (classes), NO objectness
+    Returns: list of tuples (boxes, scores, class_ids) for each image in batch"""
+    preds = outputs[0]  # (batch, 84, 8400) or (84, 8400) for batch=1
+    if len(preds.shape) == 2:
+        preds = preds[None, ...]  # Add batch dim: (1, 84, 8400)
     
-    # preds is (84, 8400) - transpose to (8400, 84) for per-prediction iteration
-    preds = preds.T
+    batch_size = preds.shape[0]
+    all_results = []
     
-    boxes = []
-    scores = []
-    class_ids = []
-    
-    for pred in preds:
-        # pred[4] is objectness, pred[5:] are class scores
-        if pred[4] < conf_thresh:
+    for b in range(batch_size):
+        pred = preds[b]  # (84, 8400)
+        pred = pred.T    # (8400, 84)
+        
+        boxes = []
+        scores = []
+        class_ids = []
+        
+        for p in pred:
+            cls_scores = p[4:]
+            cls_id = np.argmax(cls_scores)
+            conf = cls_scores[cls_id]
+            if conf < conf_thresh:
+                continue
+            
+            cx, cy, w, h = p[:4]
+            x1 = (cx - w/2) * imgsz
+            y1 = (cy - h/2) * imgsz
+            x2 = (cx + w/2) * imgsz
+            y2 = (cy + h/2) * imgsz
+            
+            boxes.append([x1, y1, x2, y2])
+            scores.append(conf)
+            class_ids.append(cls_id)
+        
+        if len(boxes) == 0:
+            all_results.append((np.array([]), np.array([]), np.array([])))
             continue
-        cls_scores = pred[5:]
-        cls_id = np.argmax(cls_scores)
-        conf = cls_scores[cls_id] * pred[4]
-        if conf < conf_thresh:
-            continue
         
-        # Box format: cx, cy, w, h (normalized to 0-1 relative to imgsz)
-        cx, cy, w, h = pred[:4]
-        x1 = (cx - w/2) * imgsz
-        y1 = (cy - h/2) * imgsz
-        x2 = (cx + w/2) * imgsz
-        y2 = (cy + h/2) * imgsz
+        boxes = np.array(boxes)
+        scores = np.array(scores)
+        class_ids = np.array(class_ids)
         
-        boxes.append([x1, y1, x2, y2])
-        scores.append(conf)
-        class_ids.append(cls_id)
-    
-    if len(boxes) == 0:
-        return np.array([]), np.array([]), np.array([])
-    
-    boxes = np.array(boxes)
-    scores = np.array(scores)
-    class_ids = np.array(class_ids)
-    
-    # NMS
-    keep = []
-    areas = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
-    order = scores.argsort()[::-1]
-    
-    while order.size > 0:
-        i = order[0]
-        keep.append(i)
-        if order.size == 1:
-            break
-        xx1 = np.maximum(boxes[i, 0], boxes[order[1:], 0])
-        yy1 = np.maximum(boxes[i, 1], boxes[order[1:], 1])
-        xx2 = np.minimum(boxes[i, 2], boxes[order[1:], 2])
-        yy2 = np.minimum(boxes[i, 3], boxes[order[1:], 3])
+        # NMS
+        keep = []
+        areas = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
+        order = scores.argsort()[::-1]
         
-        w = np.maximum(0.0, xx2 - xx1)
-        h = np.maximum(0.0, yy2 - yy1)
-        inter = w * h
-        iou = inter / (areas[i] + areas[order[1:]] - inter + 1e-9)
+        while order.size > 0:
+            i = order[0]
+            keep.append(i)
+            if order.size == 1:
+                break
+            xx1 = np.maximum(boxes[i, 0], boxes[order[1:], 0])
+            yy1 = np.maximum(boxes[i, 1], boxes[order[1:], 1])
+            xx2 = np.minimum(boxes[i, 2], boxes[order[1:], 2])
+            yy2 = np.minimum(boxes[i, 3], boxes[order[1:], 3])
+            
+            w = np.maximum(0.0, xx2 - xx1)
+            h = np.maximum(0.0, yy2 - yy1)
+            inter = w * h
+            iou = inter / (areas[i] + areas[order[1:]] - inter + 1e-9)
+            
+            inds = np.where(iou <= iou_thresh)[0]
+            order = order[inds + 1]
         
-        inds = np.where(iou <= iou_thresh)[0]
-        order = order[inds + 1]
+        boxes = boxes[keep]
+        scores = scores[keep]
+        class_ids = class_ids[keep]
+        all_results.append((boxes, scores, class_ids))
     
-    boxes = boxes[keep]
-    scores = scores[keep]
-    class_ids = class_ids[keep]
+    return all_results
+
+
+def postprocess_onnx(outputs, orig_w, orig_h, imgsz=640, conf_thresh=0.25, iou_thresh=0.45, letterbox_params=None):
+    """Decode single image from batch output (backward compatibility wrapper).
+    Returns: boxes, scores, class_ids for first image in batch."""
+    results = postprocess_onnx_batch(outputs, imgsz, conf_thresh, iou_thresh)
+    boxes, scores, class_ids = results[0]
     
-    # Scale back to original image coordinates
-    scale_x = orig_w / imgsz
-    scale_y = orig_h / imgsz
-    boxes[:, [0, 2]] *= scale_x
-    boxes[:, [1, 3]] *= scale_y
+    # Scale back to original image coordinates using letterbox inverse
+    if letterbox_params is not None and len(boxes) > 0:
+        top, left, scale = letterbox_params
+        boxes[:, [0, 2]] = (boxes[:, [0, 2]] - left) / scale
+        boxes[:, [1, 3]] = (boxes[:, [1, 3]] - top) / scale
+    elif len(boxes) > 0:
+        scale_x = orig_w / imgsz
+        scale_y = orig_h / imgsz
+        boxes[:, [0, 2]] *= scale_x
+        boxes[:, [1, 3]] *= scale_y
     
     return boxes, scores, class_ids
 
@@ -207,26 +224,32 @@ class OptimizedVideoPipeline:
             print("[OK] ONNX FP32 model loaded")
 
         elif model_type == "onnx_int8":
+            # Use proper head-float INT8 model (excludes Detect head decoder from quantization)
+            int8_path = EXPORT_DIR / "yolo11n_int8_head-float.onnx"
+            if not int8_path.exists():
+                int8_path = EXPORT_DIR / "yolo11n_int8.onnx"  # fallback
             self.session = ort.InferenceSession(
-                str(EXPORT_DIR / "yolo11n_int8.onnx"),
+                str(int8_path),
                 providers=['CUDAExecutionProvider', 'CPUExecutionProvider']
             )
             self.input_name = self.session.get_inputs()[0].name
-            print("[OK] ONNX INT8 model loaded")
+            print(f"[OK] ONNX INT8 model loaded: {int8_path.name}")
 
         else:
             raise ValueError(f"Unknown model_type: {model_type}")
 
     def preprocess_onnx_batch(self, frames):
-        """Preprocess batch of BGR frames for ONNX"""
+        """Preprocess batch of BGR frames for ONNX, returns batch and letterbox params"""
         processed = []
+        letterbox_params = []
         for frame in frames:
-            img, _ = preprocess_onnx_frame(frame, self.imgsz)
+            img, params = preprocess_onnx_frame(frame, self.imgsz)
             processed.append(img)
+            letterbox_params.append(params)
         batch = np.stack(processed, axis=0)
         if self.half:
             batch = batch.astype(np.float16)
-        return batch
+        return batch, letterbox_params
 
     def infer_pytorch(self, frames):
         with torch.no_grad():
@@ -258,18 +281,20 @@ class OptimizedVideoPipeline:
                 if writer:
                     writer.write(annotated)
         else:
-            batch = self.preprocess_onnx_batch(frames)
+            batch, letterbox_params = self.preprocess_onnx_batch(frames)
             outputs = self.session.run(None, {self.input_name: batch})
             
+            # Process entire batch at once
+            batch_results = postprocess_onnx_batch(outputs, self.imgsz, 0.25, 0.45)
+            
             for i, frame in enumerate(frames):
-                # Get output for this batch item
-                pred_output = outputs[0][i] if len(outputs[0].shape) == 3 else outputs[0]
+                boxes, scores, class_ids = batch_results[i]
                 
-                boxes, scores, class_ids = postprocess_onnx(
-                    [pred_output[None, ...]],  # Add batch dim back for postprocess
-                    frame.shape[1], frame.shape[0],
-                    self.imgsz, 0.25, 0.45
-                )
+                # Apply inverse letterbox transform
+                if len(boxes) > 0:
+                    top, left, scale = letterbox_params[i]
+                    boxes[:, [0, 2]] = (boxes[:, [0, 2]] - left) / scale
+                    boxes[:, [1, 3]] = (boxes[:, [1, 3]] - top) / scale
                 
                 annotated = frame.copy()
                 if len(boxes) > 0:

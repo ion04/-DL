@@ -62,12 +62,13 @@ def export_onnx_fp16():
 def export_onnx_int8():
     print("\n[EXPORT] Exporting to ONNX INT8 (PTQ)...")
     print("  Note: Requires calibration dataset (using COCO128 subset)")
+    print("  Note: INT8 static PTQ requires fixed input shape (dynamic=False)")
     model = YOLO("yolo11n.pt")
     path = model.export(
         format="onnx",
         opset=12,
         simplify=True,
-        dynamic=True,  # dynamic batch axis
+        dynamic=False,  # INT8 static PTQ requires fixed input shape
         half=False,
         int8=True,
         device="cpu",

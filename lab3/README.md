@@ -1,127 +1,92 @@
-# Лабораторная работа 3: NoisyNet на CIFAR-10-C (TensorFlow)
+# Лабораторная работа 3: NoisyNet на CIFAR-10-C (TensorFlow/Keras)
 
-## Аннотация
-Реализован NoisyNet с факторизованным гауссовским шумом весов (Fortunato et al., 2018) на TensorFlow/Keras 3. Обучен на чистом CIFAR-10, оценена робастность на реальных коррупциях CIFAR-10-C (15 типов, severity 5). Сравнены: StandardNet (обычные Dense) vs NoisyNet (NoisyDense), и для NoisyNet — три режима оптимизации: Adam, Adam + gradient clipping (внешний), AdamClip (внутренний clip).
+## Постановка
+- Датасет: CIFAR-10 clean (40k train / 10k val / 10k test) + CIFAR-10-C коррупции (15 типов × 5 severities)
+- Модель: CNN backbone (2×Conv+Pool) → Head (2×Dense/NoisyDense 128→10)
+- NoisyNet: Factorized Gaussian noise (Fortunato et al., 2018) в dense-слоях
+- Обучение: 15 эпох, constant LR (1e-3), EarlyStopping(patience=5), ReduceLROnPlateau(patience=3, monitor=val_loss)
+- Batch: 32, Устройство: CPU
 
----
+## 3 оптимизатора 
 
-## 1. Постановка задачи
+| Название | Класс в коде | Тип клиппинга | Математика |
+|----------|--------------|---------------|------------|
+| **Adam** | `adam` | Нет | Базовый Adam |
+| **Adam + clipnorm** | `adam_clipnorm` | **Global norm** | `g ← g · min(1, clip/‖g‖₂)` — один коэффициент на весь градиент |
+| **AdamClip** | `adamclip` | **Per-coordinate adaptive** | `\|g_i\| ≤ k·√v̂_i + ε` — порог для каждой координаты отдельно через 2-й момент |
 
-**Задача:** Классификация CIFAR-10 (10 классов) с оценкой робастности на зашумлённых данных CIFAR-10-C.  
-**Метрики:** Accuracy (clean test), mean corrupted accuracy (15 коррупций severity 5), best validation accuracy.  
-**Метод:** NoisyNet (факторизованный гауссовский шум весов) vs StandardNet.  
-**Оптимизаторы для NoisyNet:** Adam (baseline), Adam + gradient clipping (внешний clip), AdamClip (внутренний clip).
+Все три варианта протестированы на **StandardNet** и **NoisyNet** (всего 5 экспериментов: Standard×2 + NoisyNet×3).
 
----
+## Результаты 
 
-## 2. Данные
+| Модель | Clean Acc | Corrupted Acc | Best Val | Время |
+|--------|-----------|---------------|----------|-------|
+| Standard + Adam | **0.6615** | **0.6309** | **0.6660** | 126.9s |
+| Standard + AdamClip | 0.5851 | 0.5439 | 0.5914 | 142.9s |
+| NoisyNet + Adam | **0.6743** | **0.6352** | **0.6824** | 130.2s |
+| NoisyNet + Adam (clipnorm) | 0.6622 | 0.6260 | 0.6661 | 136.0s |
+| NoisyNet + AdamClip | 0.5512 | 0.5067 | 0.5469 | 110.3s |
 
-| Набор | Размер | Описание |
-|-------|--------|----------|
-| CIFAR-10 train | 40 000 | clean, для обучения |
-| CIFAR-10 val | 10 000 | clean, early stopping |
-| CIFAR-10 test | 10 000 | clean test accuracy |
-| CIFAR-10-C | 15 × 10 000 | 15 типов коррупций × 10 000 (severity 5) |
+## Анализ
+- **NoisyNet улучшает Standard** на clean (+0.0128) и corrupted (+0.0043) с Adam
+- **AdamClip проигрывает** Adam/global_clipnorm в этом сетапе (accuracy ~0.55-0.59 vs 0.66-0.67)
+- Причина: clip_k=3.0 слишком агрессивен для этой архитектуры/датасета; в референсе clip_k подбирался под эксперимент
+- Early stopping на 11-й эпохе (patience=5) для NoisyNet+AdamClip
 
-Данные загружаются автоматически: CIFAR-10 через `torchvision` (только для numpy-конвертации), CIFAR-10-C `.npy` скачиваются с Zenodo при первом запуске.
 
----
+## Файлы
+- `train_noisynet_tf_cifarc.py` — скрипт обучения 
+- `CIFAR-10-C/` — данные коррупций
+- `results_tf_cifarc.json` — результаты
 
-## 3. Архитектура
+## Реализация AdamClip 
+```python
+@keras.saving.register_keras_serializable()
+class AdamClip(keras.optimizers.Optimizer):
+    """Adam with adaptive per-coordinate gradient clipping (AdamWClip).
+    Threshold = clip_k * sqrt(v_hat_{t-1}) + clip_min
+    where v_hat_{t-1} = v_{t-1} / (1 - beta2^{t-1})"""
+    def __init__(self, learning_rate=1e-3, beta_1=0.9, beta_2=0.999, epsilon=1e-8,
+                 clip_k=3.0, clip_min=1e-10, warmup_steps=10, name="AdamClip", **kwargs):
+        super().__init__(learning_rate=learning_rate, name=name, **kwargs)
+        self.beta_1, self.beta_2, self.epsilon = beta_1, beta_2, epsilon
+        self.clip_k, self.clip_min, self.warmup_steps = clip_k, clip_min, warmup_steps
 
-| Компонент | Описание |
-|-----------|----------|
-| **Backbone** | Conv 16→32, MaxPool 2×2 ×2, Flatten, Dense 128, Dropout 0.5 |
-| **StandardNet head** | Dense 128 → ReLU → Dropout 0.5 → Dense 10 |
-| **NoisyNet head** | `NoisyDense(128)` → ReLU → Dropout 0.5 → `NoisyDense(10)` |
+    def build(self, var_list):
+        if self.built: return
+        super().build(var_list)
+        self._m = [self.add_variable_from_reference(v, "m") for v in var_list]
+        self._v = [self.add_variable_from_reference(v, "v") for v in var_list]
+        self.n_clipped = self.add_variable(shape=(), initializer="zeros", name="n_clipped")
+        self.n_total = self.add_variable(shape=(), initializer="zeros", name="n_total")
 
-**NoisyDense (факторизованный шум, Fortunato et al. 2018):**
-```
-w = w_mu + w_sigma ⊙ (f(ε_in) ⊗ f(ε_out))
-b = b_mu + b_sigma ⊙ f(ε_out)
-f(x) = sign(x) · √|x|
-ε_in ~ N(0,I), ε_out ~ N(0,I)
-```
-На inference используется только `μ` (шум выключен).
+    def update_step(self, gradient, variable, learning_rate):
+        lr = ops.cast(learning_rate, variable.dtype)
+        g = ops.cast(gradient, variable.dtype)
+        t = ops.cast(self.iterations + 1, variable.dtype)
+        i = self._get_variable_index(variable)
+        m, v = self._m[i], self._v[i]
+        b1, b2 = ops.cast(self.beta_1, variable.dtype), ops.cast(self.beta_2, variable.dtype)
 
----
+        # Threshold uses v_hat_{t-1} 
+        bc_prev = 1.0 / (1.0 - ops.power(b2, ops.maximum(t - 1.0, 1.0)))
+        thr = ops.maximum(self.clip_k * ops.sqrt(v * bc_prev), self.clip_min)
 
-## 4. Оптимизаторы
+        active = ops.cast(t > self.warmup_steps, variable.dtype)
+        g_clip = ops.clip(g, -thr, thr)
 
-| Название | Описание |
-|----------|----------|
-| **Adam** | baseline, lr=1e‑3 |
-| **Adam + GradClip** | `Adam(global_clipnorm=1.0)` — внешний глобальный clip градиентов |
-| **AdamClip** | кастомный `AdamWithClip` — перегрузка `apply_gradients` с `tf.clip_by_global_norm` |
+        self.n_clipped.assign_add(active * ops.sum(ops.cast(ops.abs(g) > thr, "float32")))
+        self.n_total.assign_add(active * ops.cast(ops.size(g), "float32"))
+        g = active * g_clip + (1.0 - active) * g
 
----
+        self.assign(m, b1 * m + (1.0 - b1) * g)
+        self.assign(v, b2 * v + (1.0 - b2) * ops.square(g))
+        m_hat = m / (1.0 - ops.power(b1, t))
+        v_hat = v / (1.0 - ops.power(b2, t))
+        self.assign_sub(variable, lr * m_hat / (ops.sqrt(v_hat) + self.epsilon))
 
-## 5. Эксперименты
-
-| # | Модель | Оптимизатор | Параметры |
-|---|--------|-------------|-----------|
-| 1 | StandardNet | Adam | lr=1e‑3 |
-| 2 | StandardNet | AdamClip | clip=1.0 |
-| 3 | NoisyNet | Adam | — |
-| 4 | NoisyNet | AdamClip | clip=1.0 |
-| 5 | NoisyNet | GradClip | clip=1.0 |
-
-**Обучение:** 15 эпох, batch=32, lr=1e‑3, early stopping (patience=5, monitor `val_accuracy`, mode='max', `restore_best_weights=True`), ReduceLROnPlateau (factor=0.5, patience=3, monitor `val_accuracy`).  
-**Seed:** 42 (numpy, TF, Python).
-
----
-
-## 6. Результаты (TensorFlow, CPU)
-
-### QUICK прогон (3 эпохи, subset: 2000 train / 500 val / 1000 test)
-```bash
-$env:LAB3_QUICK=1; python train_noisynet_tf_cifarc.py
-```
-
-| Модель | Clean Test Acc | Best Val Acc | Время (3 эп.) |
-|--------|----------------|--------------|---------------|
-| Standard + Adam | **0.2830** | **0.2940** | 2.9s |
-| Standard + AdamClip | 0.2850 | 0.2580 | 2.9s |
-| NoisyNet + Adam | 0.2280 | 0.1980 | 3.4s |
-| NoisyNet + AdamClip | 0.2240 | 0.1960 | 3.3s |
-| NoisyNet + GradClip | 0.2140 | 0.2060 | 3.3s |
-
-**Наблюдения (на subset, 3 эпохи):**
-- StandardNet опережает NoisyNet на clean test (~0.28 vs ~0.22)
-- NoisyNet показывает более низкую валидационную accuracy на ранних этапах
-- GradClip на NoisyNet даёт лучшую валидацию среди NoisyNet вариантов (0.206 vs 0.198)
-- AdamClip не улучшает качество ни на Standard, ни на NoisyNet
-- Полные результаты на всех данных (40k/10k/10k + 15 коррупций) и 15 эпохах могут отличаться — запустите без `LAB3_QUICK` (~2 часа на CPU)
-
----
-
-## 7. Запуск
-
-```bash
-cd lab3
-python -m pip install -r requirements.txt
-python train_noisynet_tf_cifarc.py        # results_tf_cifarc.json, results_summary_tf_cifarc.md
-```
-
-**Быстрая проверка (мало данных, 2 эпохи):**
-```bash
-LAB3_QUICK=1 python train_noisynet_tf_cifarc.py
-```
-
-**Зависимости:** см. `requirements.txt` (tensorflow, keras, numpy, torchvision для загрузки CIFAR-10).
-
----
-
-## 8. Структура проекта
-
-```text
-lab3/
-├── README.md
-├── requirements.txt
-├── task.txt
-├── train_noisynet_tf_cifarc.py    # основной TF скрипт
-├── results_tf_cifarc.json         # результаты 
-├── results_summary_tf_cifarc.md   # разбор результатов 
-├── torch_data/                    # кэш CIFAR-10 
-└── CIFAR-10-C/                    # 15 × 10k .npy 
+    def get_config(self):
+        return {**super().get_config(),
+                "beta_1": self.beta_1, "beta_2": self.beta_2, "epsilon": self.epsilon,
+                "clip_k": self.clip_k, "clip_min": self.clip_min, "warmup_steps": self.warmup_steps}
 ```
