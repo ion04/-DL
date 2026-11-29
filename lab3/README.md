@@ -120,8 +120,8 @@ lab3/
 ├── requirements.txt
 ├── task.txt
 ├── train_noisynet_tf_cifarc.py    # основной TF скрипт
-├── results_tf_cifarc.json         # результаты (генерируется)
-├── results_summary_tf_cifarc.md   # разбор результатов (генерируется)
-├── torch_data/                    # кэш CIFAR-10 (torchvision)
-└── CIFAR-10-C/                    # 15 × 10k .npy (автозагрузка с Zenodo)
+├── results_tf_cifarc.json         # результаты 
+├── results_summary_tf_cifarc.md   # разбор результатов 
+├── torch_data/                    # кэш CIFAR-10 
+└── CIFAR-10-C/                    # 15 × 10k .npy 
 ```

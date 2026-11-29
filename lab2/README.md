@@ -88,17 +88,6 @@ python train_fast.py
 
 ---
 
-## Исправления по сравнению с базовой версией
-
-1. **Устранена утечка данных**: `StandardScaler` теперь `fit` на train части фолда, `transform` на val/test.
-2. **Восстановление лучших весов**: при early stopping сохраняется `state_dict` с минимальным val loss, перед тестом модель восстанавливается из чекпоинта.
-3. **Честное сравнение оптимизаторов**: одинаковые начальные веса, одинаковый порядок батчей, одинаковые сиды на каждую конфигурацию, **AMP отключён для всех**.
-4. **Настоящий ASAM**: реализован weight-adaptive perturbation с `eta=0.01` (per-parameter scaling `weight_scale = |p| / (|p| + eta)` с глобальной grad norm).
-5. **Воспроизводимость**: `torch.use_deterministic_algorithms(True)`, per-config seeds, фиксированные генераторы для DataLoader.
-6. **Метаданные в results.json**: seed, версии библиотек, data_hash, per-fold метрики, конфиги.
-
----
-
 ## Файлы проекта
 
 ```text
