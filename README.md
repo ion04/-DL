@@ -1,4 +1,4 @@
-# Лабораторные работы по Deep Learning
+# Лабораторные работы 
 
 Репозиторий с четырьмя лабораторными работами: YOLO оптимизация (Lab 1), K‑fold CV с SAM/ASAM (Lab 2), NoisyNet на CIFAR-10-C (Lab 3), Conv VAE сжатие CelebA (Lab 4). Все зависимости собраны в **едином виртуальном окружении `.venv`**.
 
@@ -6,12 +6,12 @@
 
 ## Статус
 
-| Лаба | Тема | Статус | Ключевые метрики |
-|------|------|--------|------------------|
-| 1 | YOLO inference, ONNX, INT8, видеопайплайн | ✅ Готово | PyTorch CUDA 62.5 FPS; ONNX INT8 2.96 MB |
-| 2 | K‑fold CV: Adam vs SAM/ASAM | ✅ Готово | Adam MSE 0.5247; SAM ρ=0.05 MSE 0.5325 |
-| 3 | NoisyNet на CIFAR-10-C | ✅ Готово | Standard 0.3008; NoisyNet 0.2751 (σ=0.2) |
-| 4 | Conv VAE сжатие CelebA | ✅ Готово | PSNR 26.76 dB; BPP 2.0985→1.2875 (λ=0.04→0.6) |
+| Лаба | Тема | Ключевые метрики |
+|------|------|------------------|
+| 1 | YOLO inference, ONNX, INT8, видеопайплайн, C++ | PyTorch CUDA 62.5 FPS; ONNX INT8 2.96 MB |
+| 2 | K‑fold CV: Adam vs SAM/ASAM | Adam MSE 0.5247; SAM ρ=0.05 MSE 0.5325 |
+| 3 | NoisyNet на CIFAR-10-C (TensorFlow) | QUICK: Standard 0.283, NoisyNet 0.228 |
+| 4 | Conv VAE сжатие CelebA | PSNR 26.76 dB; BPP 2.0985→1.2875 (λ=0.04→0.6) |
 
 ---
 
@@ -19,14 +19,13 @@
 
 ```
 pytorch/
-├── .venv/                      # единое окружение (не в сдаче)
-├── requirements.txt            # все зависимости (pinned версии)
+├── .venv/                      # единое окружение 
+├── requirements.txt            # все зависимости 
 ├── lab1/                       # YOLO inference, ONNX, видеопайплайн, C++
 ├── lab2/                       # K-fold CV: Adam vs SAM/ASAM
-├── lab3/                       # NoisyNet (PyTorch CUDA + TF CPU)
+├── lab3/                       # NoisyNet (TensorFlow + реальные CIFAR-10-C)
 ├── lab4/                       # Conv VAE CelebA (ANS, RD, BD-rate)
-├── lab4_submission.zip         # пакет для сдачи Lab 4
-├── requirements.txt            # все зависимости (pinned)
+├── requirements.txt            # все зависимости 
 └── README.md
 ```
 
@@ -80,6 +79,8 @@ python -m pip install -r requirements.txt
 
 > ONNX Runtime CUDA EP недоступен (нет `cublasLt64_13.dll`), ONNX бенчмарк на CPU.
 
+**Исправления в коде:** IoU формула в NMS (3 места), корректный парсинг ONNX выхода `(batch, 84, 8400)` → transpose `(8400, 84)`, FP16 модели валидируются с `float16` входом.
+
 **C++ реализация:** `lab1/cpp_pipeline/` — CMake, ONNX Runtime CUDA EP, OpenCV, letterbox, NMS, FPS. Требует Visual Studio 2022 + CUDA 11.8 SDK.
 
 **Результаты:** `lab1/results/benchmark_results.json`, теория — `lab1/optimization_analysis.md`.
@@ -100,34 +101,34 @@ python -m pip install -r requirements.txt
 | ASAM (ρ=0.5) | 0.6392 ± 0.0243 | 0.1839 ± 0.0201 | 16.1 s |
 | ASAM (ρ=1.0) | 5.5222 ± 4.9104 | -6.1294 ± 6.3160 | 16.1 s |
 
-**Ключевые фиксы:** устранена утечка данных (scaler внутри фолда), восстановление лучших весов, честное сравнение (одна инициализация, одни батчи, одинаковые сиды, AMP отключён), настоящий ASAM (weight‑adaptive, η=0.01), полные метаданные в `results.json`.
-
-**Запуск:** `python train_fast.py` → `results.json`.
+**Ключевые фиксы:** устранена утечка данных (scaler внутри фолда), восстановление лучших весов, честное сравнение (одна инициализация, одни батчи, одинаковые сиды, AMP отключён), настоящий ASAM (weight‑adaptive, η=0.01, глобальная grad norm), полные метаданные в `results.json`.
 
 ---
 
-## Lab 3 — NoisyNet на CIFAR-10-C
+## Lab 3 — NoisyNet на CIFAR-10-C (TensorFlow)
 
-**Две реализации:** PyTorch (CUDA, синтетический шум) + TensorFlow (CPU, реальный CIFAR-10-C).
+**Реализация:** TensorFlow/Keras 3 (CPU), реальные CIFAR-10-C коррупции (15 типов, severity 5).
 
-**PyTorch (CUDA, синтетический σ=0.2):**
+**QUICK прогон (3 эпохи, subset: 2000 train / 500 val / 1000 test):**
+```bash
+$env:LAB3_QUICK=1; python train_noisynet_tf_cifarc.py
+```
 
-| Модель | Clean Test Acc | Best Val Acc | Время |
-|--------|----------------|--------------|-------|
-| **Adam** | **0.3008** | **0.5872** | 452.9 s |
-| NoisyNet + Adam | 0.2751 | **0.6036** | 459.4 s |
-| NoisyNet + GradClip | 0.2769 | 0.5556 | 476.1 s |
-| NoisyNet + AdamClip | 0.2439 | 0.5806 | 373.7 s |
+| Модель | Clean Test Acc | Best Val Acc | Время (3 эп.) |
+|--------|----------------|--------------|---------------|
+| Standard + Adam | **0.2830** | **0.2940** | 2.9s |
+| Standard + AdamClip | 0.2850 | 0.2580 | 2.9s |
+| NoisyNet + Adam | 0.2280 | 0.1980 | 3.4s |
+| NoisyNet + AdamClip | 0.2240 | 0.1960 | 3.3s |
+| NoisyNet + GradClip | 0.2140 | 0.2060 | 3.3s |
 
-**Выводы:** NoisyNet улучшает val accuracy (+1.6%), но проигрывает на синтетическом шуме σ=0.2. GradClip/AdamClip не дают прироста.
-
-**TensorFlow (реальный CIFAR-10-C, 15 коррупций severity 5):** скрипт исправлен (true NoisyDense, верный severity slice, добавлен GradClip), но не запущен (CPU only). Для GPU требуется WSL2/Docker.
+**Наблюдения:** StandardNet опережает NoisyNet на clean test (~0.28 vs ~0.22); GradClip на NoisyNet даёт лучшую валидацию среди NoisyNet вариантов (0.206 vs 0.198); AdamClip не улучшает качество. Полный прогон (15 эпох, все 40k/10k/10k + 15 коррупций) ~2 часа на CPU.
 
 **Запуск:**
 ```powershell
 cd lab3
-python train_noisynet_pytorch.py          # results.json
-# python train_noisynet_tf_cifarc.py      # требует WSL2/Docker GPU
+python -m pip install -r requirements.txt
+python train_noisynet_tf_cifarc.py        # results_tf_cifarc.json, results_summary_tf_cifarc.md
 ```
 
 ---
@@ -136,11 +137,11 @@ python train_noisynet_pytorch.py          # results.json
 
 **Параметры:** 3 эпохи, 20 000 train / 19 867 val / 19 962 test, 128×128, latent=128, ANS (`constriction 0.5.0`), λ ∈ {0.04, 0.1, 0.25, 0.6}.
 
-**Best model (3 эп., 20k train):**
+**Best model (3 эп., 20k train, λ=0.04, выбран по val loss):**
 - PSNR 26.76 dB, MS‑SSIM 0.9687, LPIPS 0.0693, KL‑BPP 0.8783
 - ANS‑пересчёт 32 test: BPP 2.6710, PSNR 25.57 dB, MS‑SSIM 0.9568, LPIPS 0.0795
 
-**Medium RD‑свип (3 эп., 20k train, 512 test, 69 min):**
+**RD‑свип (отдельные модели по λ, 3 эп., 20k train, 512 test):**
 
 | λ | BPP (ANS) | BPP (KL) | PSNR | MS‑SSIM | LPIPS |
 |---|-----------|----------|------|---------|-------|
@@ -163,7 +164,7 @@ python train_noisynet_pytorch.py          # results.json
 
 ---
 
-## Быстрый старт
+## Запуск всех лаб
 
 ```powershell
 cd D:\ml_ds\DL\pytorch
@@ -177,7 +178,7 @@ cd lab1; python export_models.py; python benchmark.py; python video_pipeline.py
 cd ..\lab2; python train_fast.py
 
 # Lab 3
-cd ..\lab3; python train_noisynet_pytorch.py
+cd ..\lab3; python train_noisynet_tf_cifarc.py
 
 # Lab 4
 cd ..\lab4
@@ -192,17 +193,5 @@ python make_reconstructions.py --checkpoint results/lambda_0.04.pt --out results
 ## Проверка окружения
 
 ```powershell
-& .\.venv\Scripts\python.exe -c "import torch, torchvision, tensorflow, ultralytics, onnx, onnxruntime, cv2, pandas, sklearn, lpips, pytorch_msssim; print('OK', torch.__version__, torch.cuda.is_available())"
+& .\.venv\Scripts\python.exe -c "import torch, torchvision, tensorflow, ultralytics, onnx, onnxruntime, cv2, pandas, sklearn, lpips, pytorch_msssim"
 ```
-
-Ожидаемый вывод: `OK 2.7.1+cu118 True`.
-
----
-
-## Примечания
-
-- `.venv` (~11 GB), `.venv_cuda/` — не в сдаче.
-- Тяжёлые данные: `data/celeba` (1.4 GB), `lab3/CIFAR-10-C/` (3 GB), `lab3/torch_data/` (186 MB) — исключены `.gitignore`.
-- Чекпоинты `.pt`, `.onnx`, видео, `runs/` — не в сдаче.
-- `lab4_submission.zip` — готовый пакет для сдачи Lab 4.
-- `lab4_submission/` — распакованная копия для проверки.

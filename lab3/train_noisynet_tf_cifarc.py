@@ -70,10 +70,9 @@ class NoisyDense(layers.Layer):
 
     def call(self, inputs, training=None):
         in_features = tf.shape(inputs)[-1]
-        out_features = self.units
         
-        # Factorized noise: eps_out @ eps_in
-        eps_in = tf.random.normal([tf.shape(inputs)[-1]])
+        # Factorized noise: eps_in (in_features), eps_out (units)
+        eps_in = tf.random.normal([in_features])
         eps_out = tf.random.normal([self.units])
         
         # Factorized noise: sign * sqrt(|eps|)
@@ -83,8 +82,8 @@ class NoisyDense(layers.Layer):
         eps_in = f(eps_in)
         eps_out = f(eps_out)
         
-        # Outer product for weight noise
-        eps_w = tf.einsum('i,j->ij', eps_out, eps_in)
+        # Outer product for weight noise: (in_features, units)
+        eps_w = tf.einsum('i,j->ij', eps_in, eps_out)
         eps_b = eps_out
         
         if training:
@@ -212,6 +211,8 @@ def train_model(model, train_ds, val_ds, optimizer_name, epochs=EPOCHS):
         optimizer = optimizers.Adam(learning_rate=LR)
     elif optimizer_name == 'adam_clip':
         optimizer = AdamWithClip(clip_norm=CLIP_NORM, learning_rate=LR)
+    elif optimizer_name == 'grad_clip':
+        optimizer = optimizers.Adam(learning_rate=LR, global_clipnorm=CLIP_NORM)
     else:
         raise ValueError(f"Unknown optimizer: {optimizer_name}")
     

@@ -67,7 +67,7 @@ def nms_numpy(boxes, scores, iou_threshold=0.45, conf_threshold=0.25):
         inter = w * h
         iou = inter / (areas[i] + areas[order[1:]] - inter + 1e-9)
         
-        inds = np.where(iou <= 0.45)[0]
+        inds = np.where(iou <= iou_threshold)[0]
         order = order[inds + 1]
     
     return boxes[keep], scores[keep], np.array([0] * len(keep))  # class_id placeholder
@@ -105,29 +105,36 @@ def preprocess_onnx_frame(frame, imgsz=640):
 
 
 def postprocess_onnx(outputs, orig_w, orig_h, imgsz=640, conf_thresh=0.25, iou_thresh=0.45):
-    """Decode YOLO ONNX output to boxes in original image coordinates"""
+    """Decode YOLO ONNX output to boxes in original image coordinates.
+    YOLOv8/11 ONNX output: (batch, 84, 8400) where 84 = 4 (box) + 80 (classes)"""
     preds = outputs[0]
     if len(preds.shape) == 3:
+        # Shape: (1, 84, 8400) -> (84, 8400)
         preds = preds[0]
+    
+    # preds is (84, 8400) - transpose to (8400, 84) for per-prediction iteration
+    preds = preds.T
     
     boxes = []
     scores = []
     class_ids = []
     
     for pred in preds:
-        if pred[4] < 0.25:
+        # pred[4] is objectness, pred[5:] are class scores
+        if pred[4] < conf_thresh:
             continue
         cls_scores = pred[5:]
         cls_id = np.argmax(cls_scores)
         conf = cls_scores[cls_id] * pred[4]
-        if conf < 0.25:
+        if conf < conf_thresh:
             continue
         
+        # Box format: cx, cy, w, h (normalized to 0-1 relative to imgsz)
         cx, cy, w, h = pred[:4]
-        x1 = (cx - w/2) * 640
-        y1 = (cy - h/2) * 640
-        x2 = (cx + w/2) * 640
-        y2 = (cy + h/2) * 640
+        x1 = (cx - w/2) * imgsz
+        y1 = (cy - h/2) * imgsz
+        x2 = (cx + w/2) * imgsz
+        y2 = (cy + h/2) * imgsz
         
         boxes.append([x1, y1, x2, y2])
         scores.append(conf)
@@ -155,21 +162,23 @@ def postprocess_onnx(outputs, orig_w, orig_h, imgsz=640, conf_thresh=0.25, iou_t
         xx2 = np.minimum(boxes[i, 2], boxes[order[1:], 2])
         yy2 = np.minimum(boxes[i, 3], boxes[order[1:], 3])
         
-        w = np.maximum(0.0, xx2 - order[1:, 0])
-        h = np.maximum(0.0, yy2 - order[1:, 1])
+        w = np.maximum(0.0, xx2 - xx1)
+        h = np.maximum(0.0, yy2 - yy1)
         inter = w * h
         iou = inter / (areas[i] + areas[order[1:]] - inter + 1e-9)
         
-        inds = np.where(iou <= 0.45)[0]
+        inds = np.where(iou <= iou_thresh)[0]
         order = order[inds + 1]
     
     boxes = boxes[keep]
     scores = scores[keep]
     class_ids = class_ids[keep]
     
-    # Scale back to original image
-    boxes[:, [0, 2]] *= (640 / 640)  # placeholder - need actual scale
-    boxes[:, [1, 3]] *= (640 / 640)
+    # Scale back to original image coordinates
+    scale_x = orig_w / imgsz
+    scale_y = orig_h / imgsz
+    boxes[:, [0, 2]] *= scale_x
+    boxes[:, [1, 3]] *= scale_y
     
     return boxes, scores, class_ids
 
@@ -250,69 +259,19 @@ class OptimizedVideoPipeline:
                     writer.write(annotated)
         else:
             batch = self.preprocess_onnx_batch(frames)
-            preds = self.infer_onnx(batch)
+            outputs = self.session.run(None, {self.input_name: batch})
             
             for i, frame in enumerate(frames):
-                pred = preds[i] if len(preds.shape) == 3 else preds
-                boxes = []
-                scores = []
-                class_ids = []
+                # Get output for this batch item
+                pred_output = outputs[0][i] if len(outputs[0].shape) == 3 else outputs[0]
                 
-                for pred in preds:
-                    if pred[4] < 0.25:
-                        continue
-                    cls_scores = pred[5:]
-                    cls_id = np.argmax(cls_scores)
-                    conf = cls_scores[cls_id] * pred[4]
-                    if conf < 0.25:
-                        continue
-                    
-                    cx, cy, w, h = pred[:4]
-                    x1 = (cx - w/2) * self.imgsz
-                    y1 = (cy - h/2) * self.imgsz
-                    x2 = (cx + w/2) * self.imgsz
-                    y2 = (cy + h/2) * self.imgsz
-                    
-                    # Scale to original frame size
-                    h, w = frames[0].shape[:2]
-                    scale = min(self.imgsz / frames[0].shape[0], self.imgsz / frames[0].shape[1])
-                    x1 = int(box[0] / self.imgsz * frames[0].shape[1])
-                    y1 = int(box[1] / self.imgsz * frames[0].shape[0])
-                    x2 = int(box[2] / self.imgsz * frames[0].shape[1])
-                    y2 = int(box[3] / self.imgsz * frames[0].shape[0])
-                    
-                    boxes.append([x1, y1, x2, y2])
-                    scores.append(conf)
-                    class_ids.append(cls_id)
+                boxes, scores, class_ids = postprocess_onnx(
+                    [pred_output[None, ...]],  # Add batch dim back for postprocess
+                    frame.shape[1], frame.shape[0],
+                    self.imgsz, 0.25, 0.45
+                )
                 
-                # NMS
-                if len(boxes) > 0:
-                    boxes = np.array(boxes)
-                    scores = np.array(scores)
-                    areas = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
-                    order = scores.argsort()[::-1]
-                    keep = []
-                    while order.size > 0:
-                        i = order[0]
-                        keep.append(i)
-                        if order.size == 1:
-                            break
-                        xx1 = np.maximum(boxes[i, 0], boxes[order[1:], 0])
-                        yy1 = np.maximum(boxes[i, 1], boxes[order[1:], 1])
-                        xx2 = np.minimum(boxes[i, 2], boxes[order[1:], 2])
-                        yy2 = np.minimum(boxes[i, 3], boxes[order[1:], 3])
-                        w = np.maximum(0.0, xx2 - boxes[order[1:], 0])
-                        h = np.maximum(0.0, yy2 - boxes[order[1:], 1])
-                        inter = w * h
-                        iou = (w * h) / (areas[i] + areas[order[1:]] - w * h + 1e-9)
-                        inds = np.where(iou <= 0.45)[0]
-                        order = order[inds + 1]
-                    keep = keep
-                    boxes = boxes[keep]
-                    scores = scores[keep]
-                    class_ids = class_ids[keep]
-                
-                annotated = frames[i].copy()
+                annotated = frame.copy()
                 if len(boxes) > 0:
                     annotated = self.draw_detections(annotated, boxes, scores, class_ids)
                 if writer:

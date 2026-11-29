@@ -83,41 +83,81 @@ def nms_numpy(boxes, scores, iou_threshold=0.45):
         yy1 = np.maximum(boxes[i, 1], boxes[order[1:], 1])
         xx2 = np.minimum(boxes[i, 2], boxes[order[1:], 2])
         yy2 = np.minimum(boxes[i, 3], boxes[order[1:], 3])
-        w = np.maximum(0.0, xx2 - boxes[order[1:], 0])
-        h = np.maximum(0.0, yy2 - boxes[order[1:], 1])
+        w = np.maximum(0.0, xx2 - xx1)
+        h = np.maximum(0.0, yy2 - yy1)
         inter = w * h
         iou = inter / (areas[i] + areas[order[1:]] - inter + 1e-9)
-        inds = np.where(iou <= 0.45)[0]
+        inds = np.where(iou <= iou_threshold)[0]
         order = order[inds + 1]
     return boxes[keep], scores[keep], np.array([0]*len(keep))
 
-def decode_onnx_output(output, img_size=640, conf_thresh=0.25):
+def decode_onnx_output(output, img_size=640, conf_thresh=0.25, iou_thresh=0.45):
+    """Decode YOLO ONNX output: (batch, 84, 8400) -> boxes, scores, class_ids"""
     preds = output[0]
     if len(preds.shape) == 3:
+        # (1, 84, 8400) -> (84, 8400)
         preds = preds[0]
+    
+    # Transpose to (8400, 84) for per-prediction iteration
+    preds = preds.T
     
     boxes = []
     scores = []
     class_ids = []
     
     for pred in preds:
-        if pred[4] < 0.25:
+        if pred[4] < conf_thresh:
             continue
         cls_scores = pred[5:]
         cls_id = np.argmax(cls_scores)
         conf = cls_scores[cls_id] * pred[4]
-        if conf < 0.25:
+        if conf < conf_thresh:
             continue
+        
         cx, cy, w, h = pred[:4]
-        x1 = (cx - w/2) * 640
-        y1 = (cy - h/2) * 640
-        x2 = (cx + w/2) * 640
-        y2 = (cy + h/2) * 640
+        x1 = (cx - w/2) * img_size
+        y1 = (cy - h/2) * img_size
+        x2 = (cx + w/2) * img_size
+        y2 = (cy + h/2) * img_size
         boxes.append([x1, y1, x2, y2])
-        scores.append(conf * pred[4])
+        scores.append(conf)
         class_ids.append(cls_id)
     
-    return np.array(boxes), np.array(scores), np.array(class_ids)
+    if len(boxes) == 0:
+        return np.array([]), np.array([]), np.array([])
+    
+    boxes = np.array(boxes)
+    scores = np.array(scores)
+    class_ids = np.array(class_ids)
+    
+    # NMS
+    keep = []
+    areas = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
+    order = scores.argsort()[::-1]
+    
+    while order.size > 0:
+        i = order[0]
+        keep.append(i)
+        if order.size == 1:
+            break
+        xx1 = np.maximum(boxes[i, 0], boxes[order[1:], 0])
+        yy1 = np.maximum(boxes[i, 1], boxes[order[1:], 1])
+        xx2 = np.minimum(boxes[i, 2], boxes[order[1:], 2])
+        yy2 = np.minimum(boxes[i, 3], boxes[order[1:], 3])
+        
+        w = np.maximum(0.0, xx2 - xx1)
+        h = np.maximum(0.0, yy2 - yy1)
+        inter = w * h
+        iou = inter / (areas[i] + areas[order[1:]] - inter + 1e-9)
+        
+        inds = np.where(iou <= iou_thresh)[0]
+        order = order[inds + 1]
+    
+    boxes = boxes[keep]
+    scores = scores[keep]
+    class_ids = class_ids[keep]
+    
+    return boxes, scores, class_ids
 
 def benchmark_onnx(onnx_path, img, runs=100):
     print(f"\n[BENCH] Benchmarking ONNX: {onnx_path}")
@@ -128,7 +168,15 @@ def benchmark_onnx(onnx_path, img, runs=100):
         session = ort.InferenceSession(onnx_path, providers=['CPUExecutionProvider'])
     
     input_name = session.get_inputs()[0].name
-    input_img = img.astype(np.float32) / 255.0
+    input_type = session.get_inputs()[0].type
+    
+    # Use correct dtype for FP16 models
+    if 'float16' in input_type.lower() or 'tensor(float16)' in input_type.lower():
+        input_img = img.astype(np.float16) / 255.0
+        print(f"  Using FP16 input for FP16 model")
+    else:
+        input_img = img.astype(np.float32) / 255.0
+    
     input_img = np.transpose(input_img, (2, 0, 1))[None]
     
     # Warmup

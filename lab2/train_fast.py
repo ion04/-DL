@@ -95,19 +95,25 @@ class SAM(optim.Optimizer):
 
 
 class ASAM(optim.Optimizer):
+    """True ASAM: uses global gradient norm (like SAM) but scales perturbation per-parameter by |w|/(|w|+η)"""
     def __init__(self, params, base_optimizer, rho=0.5, eta=0.01, **kwargs):
         defaults = dict(rho=rho, eta=eta, **kwargs)
         super().__init__(params, defaults)
         self.base_optimizer = base_optimizer(self.param_groups, **kwargs)
 
+    def _grad_norm(self):
+        return torch.norm(torch.stack([
+            p.grad.norm(2) for g in self.param_groups for p in g["params"] if p.grad is not None
+        ]))
+
     @torch.no_grad()
     def first_step(self, zero_grad=False):
+        grad_norm = self._grad_norm() + 1e-12
         for group in self.param_groups:
             rho, eta = group["rho"], group["eta"]
             for p in group["params"]:
                 if p.grad is None:
                     continue
-                grad_norm = p.grad.norm(2) + 1e-12
                 weight_scale = p.abs() / (p.abs() + eta)
                 scale = rho * weight_scale / grad_norm
                 e_w = p.grad * scale

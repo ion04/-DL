@@ -33,6 +33,10 @@ output/
 *.log
 tensorboard/
 runs/
+exports/
+results/
+results.json
+results_summary.md
 
 # IDE
 .vscode/
@@ -43,6 +47,9 @@ runs/
 # OS
 .DS_Store
 Thumbs.db
+
+# C++ build artifacts
+lab1/cpp_pipeline/build/
 
 # Temporary
 *.tmp

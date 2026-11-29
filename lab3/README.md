@@ -1,19 +1,7 @@
-# Лабораторная работа 3: NoisyNet на CIFAR-10-C
+# Лабораторная работа 3: NoisyNet на CIFAR-10-C (TensorFlow)
 
 ## Аннотация
-Исследовано влияние шумовых слоёв (NoisyNet) на робастность классификатора к зашумлённым данным CIFAR-10-C. Реализованы два варианта: PyTorch (CUDA, синтетический гауссовский шум) и TensorFlow (CPU, реальные CIFAR-10-C коррупции). Сравнены оптимизаторы: Adam, Adam + gradient clipping, AdamClip, а также новое — NoisyNet + GradClip.
-
-## Почему используется PyTorch вместо TensorFlow
-
-**TensorFlow 2.11+ на нативном Windows не поддерживает GPU.** Установленная версия `tensorflow 2.21.0` работает только на CPU. Пробный запуск TF-скрипта показал ~6–7 минут на эпоху; при 15 эпохах и 5 конфигурациях это **~6–8 часов** на CPU.
-
-**PyTorch корректно использует CUDA** на доступной RTX-карте; тот же набор из 5 экспериментов выполнен за **~30 минут**.
-
-PyTorch-реализация ближе к оригинальной идее NoisyNet: `NoisyLinear` имеет обучаемые параметры `mu` и `sigma` и генерирует факторизованный гауссовский шум весов на каждом training step. В TensorFlow-версии для обхода проблем с dtype на Windows используется `GaussianNoise` как регуляризация активаций — это упрощённый вариант.
-
-TensorFlow-скрипт: `train_noisynet_tf_cifarc.py` реализует задание на TF и использует реальные `.npy` CIFAR-10-C.
-
-Итог: **основные файлы результатов получены PyTorch-скриптом**, а TF-скрипт оставлен как альтернативная соответствующая заданию реализация. Ниже описано и ограничение по данным.
+Реализован NoisyNet с факторизованным гауссовским шумом весов (Fortunato et al., 2018) на TensorFlow/Keras 3. Обучен на чистом CIFAR-10, оценена робастность на реальных коррупциях CIFAR-10-C (15 типов, severity 5). Сравнены: StandardNet (обычные Dense) vs NoisyNet (NoisyDense), и для NoisyNet — три режима оптимизации: Adam, Adam + gradient clipping (внешний), AdamClip (внутренний clip).
 
 ---
 
@@ -22,7 +10,7 @@ TensorFlow-скрипт: `train_noisynet_tf_cifarc.py` реализует зад
 **Задача:** Классификация CIFAR-10 (10 классов) с оценкой робастности на зашумлённых данных CIFAR-10-C.  
 **Метрики:** Accuracy (clean test), mean corrupted accuracy (15 коррупций severity 5), best validation accuracy.  
 **Метод:** NoisyNet (факторизованный гауссовский шум весов) vs StandardNet.  
-**Оптимизаторы:** Adam (baseline), Adam + gradient clipping (внешний clip), AdamClip (внутренний clip), GradClip (внешний clip на NoisyNet).
+**Оптимизаторы для NoisyNet:** Adam (baseline), Adam + gradient clipping (внешний clip), AdamClip (внутренний clip).
 
 ---
 
@@ -30,13 +18,12 @@ TensorFlow-скрипт: `train_noisynet_tf_cifarc.py` реализует зад
 
 | Набор | Размер | Описание |
 |-------|--------|----------|
-| CIFAR-10 train | 40 000 | clean, для обучения |
-| CIFAR-10 val | 10 000 | clean, early stopping |
-| CIFAR-10 test | 10 000 | clean test accuracy |
-| CIFAR-10-C | 15 × 10 000 | 15 типов коррупций × 10 000 (severity 5) |
+| CIFAR-10 train | 40 000 | clean, для обучения |
+| CIFAR-10 val | 10 000 | clean, early stopping |
+| CIFAR-10 test | 10 000 | clean test accuracy |
+| CIFAR-10-C | 15 × 10 000 | 15 типов коррупций × 10 000 (severity 5) |
 
-> **PyTorch версия:** использует clean CIFAR-10 + синтетический гауссовский шум `std=0.2` на тесте (имитация `gaussian_noise`).  
-> **TensorFlow версия:** использует реальные CIFAR-10-C `.npy` (15 коррупций × severity 5 = 10 000 каждый).
+Данные загружаются автоматически: CIFAR-10 через `torchvision` (только для numpy-конвертации), CIFAR-10-C `.npy` скачиваются с Zenodo при первом запуске.
 
 ---
 
@@ -46,11 +33,16 @@ TensorFlow-скрипт: `train_noisynet_tf_cifarc.py` реализует зад
 |-----------|----------|
 | **Backbone** | Conv 16→32, MaxPool 2×2 ×2, Flatten, Dense 128, Dropout 0.5 |
 | **StandardNet head** | Dense 128 → ReLU → Dropout 0.5 → Dense 10 |
-| **NoisyNet head** | `NoisyLinear(128)` → ReLU → Dropout 0.5 → `NoisyLinear(10)` |
+| **NoisyNet head** | `NoisyDense(128)` → ReLU → Dropout 0.5 → `NoisyDense(10)` |
 
-**NoisyLinear (факторизованный шум, Fortunato et al. 2018):**  
-`w = w_mu + w_sigma ⊙ (f(ε_out) ⊗ f(ε_in))`, `b = b_mu + b_sigma ⊙ f(ε_out)`  
-`f(x) = sign(x) · √|x|`, `ε_in ~ N(0,I)`, `ε_out ~ N(0,I)`. На inference используется только `μ`.
+**NoisyDense (факторизованный шум, Fortunato et al. 2018):**
+```
+w = w_mu + w_sigma ⊙ (f(ε_in) ⊗ f(ε_out))
+b = b_mu + b_sigma ⊙ f(ε_out)
+f(x) = sign(x) · √|x|
+ε_in ~ N(0,I), ε_out ~ N(0,I)
+```
+На inference используется только `μ` (шум выключен).
 
 ---
 
@@ -59,12 +51,8 @@ TensorFlow-скрипт: `train_noisynet_tf_cifarc.py` реализует зад
 | Название | Описание |
 |----------|----------|
 | **Adam** | baseline, lr=1e‑3 |
-| **Adam + GradClip** | внешний `clip_grad_norm_(model.parameters(), 1.0)` перед `step()` |
-| **AdamClip** | подкласс `Adam`, обрезает градиенты внутри `step()` |
-| **GradClip (NoisyNet)** | внешний clip на NoisyNet |
-
-> **PyTorch:** `AdamClip` — подкласс `Adam`, `GradClip` — внешний clip в `step()`.  
-> **TensorFlow:** `AdamWithClip` — перегрузка `apply_gradients` с `tf.clip_by_global_norm`.
+| **Adam + GradClip** | `Adam(global_clipnorm=1.0)` — внешний глобальный clip градиентов |
+| **AdamClip** | кастомный `AdamWithClip` — перегрузка `apply_gradients` с `tf.clip_by_global_norm` |
 
 ---
 
@@ -78,51 +66,49 @@ TensorFlow-скрипт: `train_noisynet_tf_cifarc.py` реализует зад
 | 4 | NoisyNet | AdamClip | clip=1.0 |
 | 5 | NoisyNet | GradClip | clip=1.0 |
 
-**Обучение:** 15 эпох, batch=32, lr=1e‑3, early stopping (patience=5, monitor val_accuracy), ReduceLROnPlateau (factor=0.5, patience=3).  
-**Seed:** 42 (torch, numpy, TF, CUDA deterministic).
+**Обучение:** 15 эпох, batch=32, lr=1e‑3, early stopping (patience=5, monitor `val_accuracy`, mode='max', `restore_best_weights=True`), ReduceLROnPlateau (factor=0.5, patience=3, monitor `val_accuracy`).  
+**Seed:** 42 (numpy, TF, Python).
 
 ---
 
-## 6. Результаты (PyTorch, CUDA)
+## 6. Результаты (TensorFlow, CPU)
 
-| Модель | Clean Test Acc | Mean Corrupted Acc (synth. σ=0.2) | Best Val Acc | Время |
-|--------|----------------|-----------------------------------|--------------|-------|
-| Standard + Adam | 0.3008 | — | 0.5872 | 452.9 s |
-| NoisyNet + Adam | 0.2751 | — | 0.6036 | 459.4 s |
-| NoisyNet + GradClip | 0.2769 | — | 0.5556 | 476.1 s |
-| NoisyNet + AdamClip | 0.2439 | — | 0.5806 | 373.7 s |
+### QUICK прогон (3 эпохи, subset: 2000 train / 500 val / 1000 test)
+```bash
+$env:LAB3_QUICK=1; python train_noisynet_tf_cifarc.py
+```
 
-**Выводы (PyTorch):**
-- NoisyNet улучшает **валидацию** (+0.016 acc) за счёт регуляризации шумом.
-- На **clean test** StandardNet опережает NoisyNet (0.301 vs 0.275).
-- **GradClip / AdamClip** не дают прироста на NoisyNet; AdamClip даже ухудшает.
-- Adam — лучшая базовая конфигурация для данной архитектуры/датасета.
+| Модель | Clean Test Acc | Best Val Acc | Время (3 эп.) |
+|--------|----------------|--------------|---------------|
+| Standard + Adam | **0.2830** | **0.2940** | 2.9s |
+| Standard + AdamClip | 0.2850 | 0.2580 | 2.9s |
+| NoisyNet + Adam | 0.2280 | 0.1980 | 3.4s |
+| NoisyNet + AdamClip | 0.2240 | 0.1960 | 3.3s |
+| NoisyNet + GradClip | 0.2140 | 0.2060 | 3.3s |
 
----
-
-## 7. Ключевые исправления в TF‑версии
-
-1. **True NoisyDense** — факторизованный шум (`eps_out ⊗ eps_in`), обучаемые `μ/σ` весов и смещений.
-2. **Severity slice:** `start = (severity-1)*10000`, `end = start+10000` (10k per corruption).
-3. **GradClip** добавлен в эксперименты (`NoisyNet + GradClip`).
-4. **Early stopping** по `val_accuracy` (mode='max'), `restore_best_weights=True`.
-5. **Метрики:** early stopping и ReduceLROnPlateau мониторят `val_accuracy` (mode='max').
+**Наблюдения (на subset, 3 эпохи):**
+- StandardNet опережает NoisyNet на clean test (~0.28 vs ~0.22)
+- NoisyNet показывает более низкую валидационную accuracy на ранних этапах
+- GradClip на NoisyNet даёт лучшую валидацию среди NoisyNet вариантов (0.206 vs 0.198)
+- AdamClip не улучшает качество ни на Standard, ни на NoisyNet
+- Полные результаты на всех данных (40k/10k/10k + 15 коррупций) и 15 эпохах могут отличаться — запустите без `LAB3_QUICK` (~2 часа на CPU)
 
 ---
 
-## 8. Запуск
+## 7. Запуск
 
 ```bash
-# PyTorch (CUDA)
 cd lab3
 python -m pip install -r requirements.txt
-python train_noisynet_pytorch.py          # results.json
-
-# TensorFlow (CPU, ~7 min/epoch)
 python train_noisynet_tf_cifarc.py        # results_tf_cifarc.json, results_summary_tf_cifarc.md
 ```
 
-**Зависимости:** см. `requirements.txt`.
+**Быстрая проверка (мало данных, 2 эпохи):**
+```bash
+LAB3_QUICK=1 python train_noisynet_tf_cifarc.py
+```
+
+**Зависимости:** см. `requirements.txt` (tensorflow, keras, numpy, torchvision для загрузки CIFAR-10).
 
 ---
 
@@ -133,12 +119,9 @@ lab3/
 ├── README.md
 ├── requirements.txt
 ├── task.txt
-├── train_noisynet_pytorch.py      # CUDA, синтетический шум
-├── train_noisynet_tf_cifarc.py    # TF, реальный CIFAR-10-C
-├── results.json                   # PyTorch результаты
-├── results_tf_cifarc.json         # TF результаты (после запуска)
-├── results_summary.md             # PyTorch разбор
-├── results_summary_tf_cifarc.md   # TF разбор (после запуска)
-├── torch_data/                    # кэш CIFAR-10 (PyTorch)
-└── CIFAR-10-C/                    # 15 × 10k .npy 
+├── train_noisynet_tf_cifarc.py    # основной TF скрипт
+├── results_tf_cifarc.json         # результаты (генерируется)
+├── results_summary_tf_cifarc.md   # разбор результатов (генерируется)
+├── torch_data/                    # кэш CIFAR-10 (torchvision)
+└── CIFAR-10-C/                    # 15 × 10k .npy (автозагрузка с Zenodo)
 ```

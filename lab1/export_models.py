@@ -90,10 +90,17 @@ def verify_onnx_model(onnx_path: str):
     session = ort.InferenceSession(onnx_path, providers=['CUDAExecutionProvider', 'CPUExecutionProvider'])
     input_name = session.get_inputs()[0].name
     input_shape = session.get_inputs()[0].shape
+    input_type = session.get_inputs()[0].type
     print(f"  [OK] ONNX Runtime loaded (providers: {session.get_providers()})")
-    print(f"  Input: {input_name} {input_shape}")
+    print(f"  Input: {input_name} {input_shape} {input_type}")
 
-    dummy = np.random.randn(1, 3, 640, 640).astype(np.float32)
+    # Determine input dtype from model (FP16 models need float16 input)
+    if 'float16' in input_type.lower() or 'tensor(float16)' in input_type.lower():
+        dummy = np.random.randn(1, 3, 640, 640).astype(np.float16)
+        print(f"  Using FP16 input for FP16 model")
+    else:
+        dummy = np.random.randn(1, 3, 640, 640).astype(np.float32)
+    
     outputs = session.run(None, {input_name: dummy})
     print(f"  [OK] Forward pass OK, output shapes: {[o.shape for o in outputs]}")
     return True
