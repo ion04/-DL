@@ -8,7 +8,7 @@
 
 | Лаба | Тема | Ключевые метрики |
 |------|------|------------------|
-| 1 | YOLO inference, ONNX, INT8, видеопайплайн, C++ | PyTorch CUDA 62.5 FPS; ONNX INT8 2.96 MB |
+| 1 | YOLO inference, ONNX, INT8, видеопайплайн, C++ | PyTorch CUDA 62.9 FPS; ONNX INT8 3.4 MB |
 | 2 | K‑fold CV: Adam vs SAM/ASAM | Adam MSE 0.5247; SAM ρ=0.05 MSE 0.5325 |
 | 3 | NoisyNet на CIFAR-10-C (TensorFlow) | QUICK: Standard 0.283, NoisyNet 0.228 |
 | 4 | Conv VAE сжатие CelebA | PSNR 26.76 dB; BPP 2.0985→1.2875 (λ=0.04→0.6) |
@@ -72,10 +72,10 @@ python -m pip install -r requirements.txt
 
 | Формат | Размер, МБ | Latency, мс | FPS |
 |--------|-----------:|------------:|----:|
-| PyTorch FP32 (CUDA) | 5.35 | 15.99 | **62.53** |
-| ONNX FP32 (CPU) | 10.24 | 57.52 | 17.38 |
-| ONNX FP16 (CPU) | 5.17 | 70.79 | 14.13 |
-| ONNX INT8 (CPU) | **2.96** | 92.58 | 10.80 |
+| PyTorch FP32 (CUDA) | 5.4 | 15.89 | **62.9** |
+| ONNX FP32 (CPU) | 10.7 | 48.15 | 20.8 |
+| ONNX FP16 (CPU) | 5.7 | 50.02 | 20.0 |
+| ONNX INT8 (CPU) | **3.4** | 85.40 | 11.7 |
 
 > ONNX Runtime CUDA EP недоступен (нет `cublasLt64_13.dll`), ONNX бенчмарк на CPU.
 

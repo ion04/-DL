@@ -36,10 +36,10 @@
 
 | Модель | Размер, МБ | Latency, мс | FPS |
 |--------|-----------:|------------:|----:|
-| PyTorch FP32 (CUDA) | 5.35 | 15.99 | **62.53** |
-| ONNX FP32 (CPU)     | 10.24 | 57.52 | 17.38 |
-| ONNX FP16 (CPU)     | 5.17  | 70.79 | 14.13 |
-| ONNX INT8 (CPU)     | **2.96** | 92.58 | 10.80 |
+| PyTorch FP32 (CUDA) | 5.4 | 15.89 | **62.9** |
+| ONNX FP32 (CPU)     | 10.7 | 48.15 | 20.8 |
+| ONNX FP16 (CPU)     | 5.7  | 50.02 | 20.0 |
+| ONNX INT8 (CPU)     | **3.4** | 85.40 | 11.7 |
 
 > **Примечание:** ONNX Runtime в текущем окружении не смог инициализировать CUDA Execution Provider (отсутствует `cublasLt64_13.dll`), поэтому ONNX-бенчмарк выполнен на CPU. PyTorch использует CUDA напрямую.
 
@@ -142,7 +142,7 @@ python video_pipeline.py
 
 ```text
 lab1/
-├── README.md                      # этот файл
+├── README.md                      
 ├── requirements.txt
 ├── task.txt
 ├── yolo_baseline.py          # базовый inference
@@ -152,8 +152,8 @@ lab1/
 ├── assets/
 │   ├── bus.jpg
 │   └── sample.mp4
-├── exports/                  # ONNX модели (генерируются)
-├── output/                   # выходные видео (генерируются)
+├── exports/                  # ONNX модели 
+├── output/                   # выходные видео 
 ├── results/
 │   └── benchmark_results.json
 └── cpp_pipeline/             # C++ реализация
@@ -164,7 +164,7 @@ lab1/
     │   ├── preprocess.cpp
     │   ├── nms.cpp
     │   └── draw.cpp
-    └── build/                # артефакты сборки (ignored)
+    └── build/                # артефакты сборки 
 ```
 
 ---
