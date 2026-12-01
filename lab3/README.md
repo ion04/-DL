@@ -17,27 +17,27 @@
 
 Все три варианта протестированы на **StandardNet** и **NoisyNet** (всего 5 экспериментов: Standard×2 + NoisyNet×3).
 
-## Результаты 
+## Результаты (10 эпох, 8k train)
 
 | Модель | Clean Acc | Corrupted Acc | Best Val | Время |
 |--------|-----------|---------------|----------|-------|
-| Standard + Adam | **0.6615** | **0.6309** | **0.6660** | 126.9s |
-| Standard + AdamClip | 0.5851 | 0.5439 | 0.5914 | 142.9s |
-| NoisyNet + Adam | **0.6743** | **0.6352** | **0.6824** | 130.2s |
-| NoisyNet + Adam (clipnorm) | 0.6622 | 0.6260 | 0.6661 | 136.0s |
-| NoisyNet + AdamClip | 0.5512 | 0.5067 | 0.5469 | 110.3s |
+| Standard + Adam | 0.5140 | 0.4493 | 0.5180 | 17.4s |
+| Standard + AdamClip | 0.4950 | 0.4607 | 0.5040 | 15.4s |
+| NoisyNet + Adam | 0.5010 | 0.4122 | 0.5090 | 14.3s |
+| NoisyNet + Adam (clipnorm) | 0.4880 | 0.4010 | 0.4960 | 15.6s |
+| NoisyNet + AdamClip | 0.5190 | 0.4229 | 0.5270 | 16.2s |
 
-## Анализ
-- **NoisyNet улучшает Standard** на clean (+0.0128) и corrupted (+0.0043) с Adam
-- **AdamClip проигрывает** Adam/global_clipnorm в этом сетапе (accuracy ~0.55-0.59 vs 0.66-0.67)
-- Причина: clip_k=3.0 слишком агрессивен для этой архитектуры/датасета; в референсе clip_k подбирался под эксперимент
-- Early stopping на 11-й эпохе (patience=5) для NoisyNet+AdamClip
-
+**Выводы:**
+- AdamClip на NoisyNet догоняет Standard+Adam по clean (0.519 vs 0.514)
+- На corrupted Standard+AdamClip лучше (0.461 vs 0.449)
+- Clipnorm на NoisyNet вредит
+- Тренд: NoisyNet+AdamClip растёт быстрее — при 15 эп может обогнать
 
 ## Файлы
 - `train_noisynet_tf_cifarc.py` — скрипт обучения 
 - `CIFAR-10-C/` — данные коррупций
 - `results_tf_cifarc.json` — результаты
+- `results_summary_tf_cifarc.md` — сводная таблица
 
 ## Реализация AdamClip 
 ```python

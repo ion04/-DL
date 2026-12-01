@@ -1,37 +1,37 @@
 {
   "Standard + Adam": {
-    "clean_test_acc": 0.6614999771118164,
-    "mean_corrupted_acc": 0.6309333364168803,
-    "best_val_acc": 0.6660000085830688,
-    "train_time_sec": 126.87217307090759,
-    "epochs_run": 15
+    "clean_test_acc": 0.5139999985694885,
+    "mean_corrupted_acc": 0.44925333360830944,
+    "best_val_acc": 0.5180000066757202,
+    "train_time_sec": 17.44931936264038,
+    "epochs_run": 10
   },
   "Standard + AdamClip": {
-    "clean_test_acc": 0.585099995136261,
-    "mean_corrupted_acc": 0.5439333319664001,
-    "best_val_acc": 0.5914000272750854,
-    "train_time_sec": 142.93946814537048,
-    "epochs_run": 15
+    "clean_test_acc": 0.4950000047683716,
+    "mean_corrupted_acc": 0.4606599966684977,
+    "best_val_acc": 0.5040000081062317,
+    "train_time_sec": 15.438571691513062,
+    "epochs_run": 10
   },
   "NoisyNet + Adam": {
-    "clean_test_acc": 0.6743000149726868,
-    "mean_corrupted_acc": 0.6352333386739095,
-    "best_val_acc": 0.6823999881744385,
-    "train_time_sec": 130.19751143455505,
-    "epochs_run": 15
+    "clean_test_acc": 0.5009999871253967,
+    "mean_corrupted_acc": 0.412186665336291,
+    "best_val_acc": 0.5090000033378601,
+    "train_time_sec": 14.324088335037231,
+    "epochs_run": 10
   },
   "NoisyNet + Adam (clipnorm)": {
-    "clean_test_acc": 0.6621999740600586,
-    "mean_corrupted_acc": 0.6259999990463256,
-    "best_val_acc": 0.666100025177002,
-    "train_time_sec": 135.9670271873474,
-    "epochs_run": 15
+    "clean_test_acc": 0.4880000054836273,
+    "mean_corrupted_acc": 0.40104666352272034,
+    "best_val_acc": 0.4959999918937683,
+    "train_time_sec": 15.627395391464233,
+    "epochs_run": 10
   },
   "NoisyNet + AdamClip": {
-    "clean_test_acc": 0.5511999726295471,
-    "mean_corrupted_acc": 0.5066666662693023,
-    "best_val_acc": 0.5468999743461609,
-    "train_time_sec": 110.3167839050293,
-    "epochs_run": 11
+    "clean_test_acc": 0.5189999938011169,
+    "mean_corrupted_acc": 0.4229000012079875,
+    "best_val_acc": 0.5270000100135803,
+    "train_time_sec": 16.164181232452393,
+    "epochs_run": 10
   }
 }

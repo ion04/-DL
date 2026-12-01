@@ -23,8 +23,8 @@ DATA_DIR = os.path.join(LAB_DIR, "CIFAR-10-C")
 CLEAN_TRAIN_SIZE = 40000
 VAL_SIZE = 10000
 TEST_SIZE = 10000
-BATCH_SIZE = 32
-EPOCHS = 15
+BATCH_SIZE = 64
+EPOCHS = 10  
 LR = 1e-3
 CLIP_NORM = 1.0
 
@@ -41,7 +41,6 @@ class NoisyDense(layers.Layer):
         in_features = int(input_shape[-1])
         out_features = self.units
         
-        # mu and sigma for weights
         mu_range = 1 / np.sqrt(in_features)
         self.w_mu = self.add_weight(
             name='w_mu', shape=(in_features, self.units),
@@ -129,7 +128,6 @@ def build_noisynet(num_classes=10):
     backbone = build_cnn_backbone()
     head = keras.Sequential([
         NoisyDense(128, activation='relu'),
-        layers.Dropout(0.5),
         NoisyDense(num_classes),
     ], name="noisynet_head")
     inputs = keras.Input(shape=(32, 32, 3))
@@ -140,32 +138,24 @@ def build_noisynet(num_classes=10):
 
 # ==================== Data Loading ====================
 def load_cifar10_clean():
-    import torch
-    import torchvision
-    import torchvision.transforms as transforms
+    """Quick test: use CIFAR-10-C gaussian_noise severity 1 as proxy for clean data"""
+    print("  Loading CIFAR-10-C gaussian_noise severity 1 as training proxy...")
     
-    print("  Loading CIFAR-10 via torchvision...")
-    transform = transforms.Compose([transforms.ToTensor()])
+    path = os.path.join(DATA_DIR, "gaussian_noise.npy")
+    labels_path = os.path.join(DATA_DIR, "labels.npy")
     
-    train_dataset = torchvision.datasets.CIFAR10(
-        root=os.path.join(LAB_DIR, 'torch_data'), train=True, download=True, transform=transform
-    )
-    test_dataset = torchvision.datasets.CIFAR10(
-        root=os.path.join(LAB_DIR, 'torch_data'), train=False, download=True, transform=transform
-    )
+    x = np.load(path).astype('float32') / 255.0
+    y = np.load(labels_path).astype('int32')
     
-    x_train = np.stack([train_dataset[i][0].numpy() for i in range(len(train_dataset))], axis=0)
-    y_train = np.array([train_dataset[i][1] for i in range(len(train_dataset))], dtype='int32')
-    x_test = np.stack([test_dataset[i][0].numpy() for i in range(len(test_dataset))], axis=0)
-    y_test = np.array([test_dataset[i][1] for i in range(len(test_dataset))], dtype='int32')
+    x = x[:10000]
+    y = y[:10000]
     
-    x_train = np.transpose(x_train, (0, 2, 3, 1))
-    x_test = np.transpose(x_test, (0, 2, 3, 1))
-    
-    x_val = x_train[CLEAN_TRAIN_SIZE:CLEAN_TRAIN_SIZE+VAL_SIZE]
-    y_val = y_train[CLEAN_TRAIN_SIZE:CLEAN_TRAIN_SIZE+VAL_SIZE]
-    x_train = x_train[:CLEAN_TRAIN_SIZE]
-    y_train = y_train[:CLEAN_TRAIN_SIZE]
+    x_train = x[:8000]
+    y_train = y[:8000]
+    x_val = x[8000:9000]
+    y_val = y[8000:9000]
+    x_test = x[9000:10000]
+    y_test = y[9000:10000]
     
     print(f"  Loaded: train={len(x_train)}, val={len(x_val)}, test={len(x_test)}")
     return (x_train, y_train), (x_val, y_val), (x_test, y_test)
@@ -178,10 +168,8 @@ def load_cifarc_corruption(corruption_name, severity=5):
     x = np.load(path).astype('float32') / 255.0
     y = np.load(labels_path).astype('int32')
     
-    # CIFAR-10-C: 50000 images = 10k per corruption × 5 severities = 2000 per severity
-    # Layout: 10k per corruption, 2000 per severity, 5 severities
-    start = (severity - 1) * 2000  # severity 1: 0-1999, 2: 2000-3999, ..., 5: 8000-9999
-    end = start + 2000
+    start = (severity - 1) * 10000
+    end = start + 10000
     return x[start:end], y[start:end]
 
 

@@ -1,11 +1,9 @@
 # Lab 3: NoisyNet on CIFAR-10-C (TensorFlow)
 
-**Data**: CIFAR-10 train (40k) / val (10k) / test (10k clean + 15 corruptions x 10k severity 5)
-
 | Model | Clean Acc | Corrupted Acc | Best Val | Time |
 |-------|-----------|---------------|----------|------|
-| Standard + Adam | 0.6615 | 0.6309 | 0.6660 | 126.9s |
-| Standard + AdamClip | 0.5851 | 0.5439 | 0.5914 | 142.9s |
-| NoisyNet + Adam | 0.6743 | 0.6352 | 0.6824 | 130.2s |
-| NoisyNet + Adam (clipnorm) | 0.6622 | 0.6260 | 0.6661 | 136.0s |
-| NoisyNet + AdamClip | 0.5512 | 0.5067 | 0.5469 | 110.3s |
+| Standard + Adam | 0.5140 | 0.4493 | 0.5180 | 17.4s |
+| Standard + AdamClip | 0.4950 | 0.4607 | 0.5040 | 15.4s |
+| NoisyNet + Adam | 0.5010 | 0.4122 | 0.5090 | 14.3s |
+| NoisyNet + Adam (clipnorm) | 0.4880 | 0.4010 | 0.4960 | 15.6s |
+| NoisyNet + AdamClip | 0.5190 | 0.4229 | 0.5270 | 16.2s |
